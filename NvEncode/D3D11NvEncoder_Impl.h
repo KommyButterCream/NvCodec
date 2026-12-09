@@ -124,6 +124,7 @@ private:
 	HRESULT StageFrameFromSharedSlot(std::uint32_t slot);
 	void HandleSharedInputFailure(HRESULT hr);
 	bool SubmitFrame(std::uint64_t frameId);
+	bool IsInitialized() const noexcept;
 	bool CanSubmitFrame() const;
 
 	// --- 초기화 / 리소스 생성 ---
@@ -132,6 +133,8 @@ private:
 
 	// 게이트를 획득한 상태에서 호출된다. 내부에서 게이트를 다시 잡아서는 안 된다.
 	bool CreateEncoderResources();
+	// 워커 합류 후 호출자가 게이트를 보유하고 호출한다.
+	void DestroyEncoderResources();
 
 	// 초기화 설정을 NVENC 구조체에 적용한다.
 	void ApplyInitOnlyConfig(const NvEncConfig& config);
@@ -227,6 +230,8 @@ private:
 		const char* operation,
 		NvEncErrorCode code = NvEncErrorCode::EncoderFaulted);
 
+	bool ValidateInitializeArguments(ID3D11Device* device, const NvEncConfig& config);
+
 private:
 	// 초기화 시점에 정해지고 이후 바뀌지 않는 것들
 	Microsoft::WRL::ComPtr<ID3D11Device> m_D3D11Device;
@@ -286,6 +291,7 @@ private:
 	std::atomic<bool> m_faulted{ false };
 
 	// 호스트 수명 주기 호출은 직렬화하며, 입력 제출은 Stop 전에 모두 종료한다.
+	// 시작 시도부터 Destroy까지 유지하여 재시작과 콜백 변경을 차단한다.
 	bool m_inputSessionStarted = false;
 	NvEncFrameReleaseCallback m_frameReleaseCallback = nullptr;
 	void* m_frameReleaseUserData = nullptr;

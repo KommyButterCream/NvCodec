@@ -24,7 +24,9 @@ HRESULT D3D11VideoProcessorNV12::Initialize(
 	// D3D11Texture BGRA 를 NV12 로 변환하는 D3D11VideoProcessor 를 초기화 한다.
 
 	if (!device || !context || width <= 0 || height <= 0)
+	{
 		return E_INVALIDARG;
+	}
 
 	Destroy();
 
@@ -107,7 +109,9 @@ HRESULT D3D11VideoProcessorNV12::SetInputTextures(ID3D11Texture2D** textures, st
 	// BGRA->NV12 변환 전에 사용할 버퍼를 미리 설정 후 재사용 한다.
 
 	if (!m_videoDevice || !m_enum)
+	{
 		return E_UNEXPECTED;
+	}
 
 	ReleaseInputViews();
 
@@ -153,7 +157,9 @@ HRESULT D3D11VideoProcessorNV12::SetOutputTextures(ID3D11Texture2D** textures, s
 	// BGRA->NV12 변환 전에 사용할 버퍼를 미리 설정 후 재사용 한다.
 
 	if (!m_videoDevice || !m_enum)
+	{
 		return E_UNEXPECTED;
+	}
 
 	ReleaseOutputViews();
 
@@ -198,16 +204,22 @@ HRESULT D3D11VideoProcessorNV12::Convert(std::uint32_t slot)
 	// 사용자로 부터 입력받은 Index 의 Input View 를 Output View 에 변환 한다.
 
 	if (!m_videoContext || !m_processor || !m_inputViews || !m_outputViews)
+	{
 		return E_UNEXPECTED;
+	}
 
 	const std::uint32_t availableBufferCount =
 		(m_inputViewCount < m_outputViewCount) ? m_inputViewCount : m_outputViewCount;
 
 	if (availableBufferCount == 0 || slot >= availableBufferCount)
+	{
 		return E_INVALIDARG;
+	}
 
 	if (!m_inputViews[slot] || !m_outputViews[slot])
+	{
 		return E_UNEXPECTED;
+	}
 
 	D3D11_VIDEO_PROCESSOR_STREAM stream = {};
 	stream.Enable = TRUE;

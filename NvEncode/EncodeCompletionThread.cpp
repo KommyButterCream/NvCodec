@@ -1,4 +1,4 @@
-#include "pch.h"
+﻿#include "pch.h"
 #include "EncodeCompletionThread.h"
 #include "D3D11NvEncoder_Impl.h"
 
@@ -46,6 +46,9 @@ void EncodeCompletionThread::Run()
 {
     while (!IsStopRequested() && m_encoder->WaitForOutput())
     {
-        if (!m_encoder->ProcessEncodeCompletion(GetStopEvent())) break;
+        if (!m_encoder->ProcessEncodeCompletion(GetStopEvent()))
+        {
+            break;
+        }
     }
 }

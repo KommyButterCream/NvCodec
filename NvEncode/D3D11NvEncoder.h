@@ -62,27 +62,10 @@ public:
 	// 공유 입력 풀 (생산자 디바이스 연결)
 	// =====================================================================
 
-	// --- 다른 디바이스가 만든 공유 텍스처 풀에서 입력받기 ---
-	//
-	// 왜 필요한가
-	//   캡처와 인코더가 같은 D3D11 디바이스를 쓰면 immediate context 를
-	//   공유하게 되고, 그 컨텍스트를 지키는 게이트 하나를 두 스레드가
-	//   다툰다. 인코더가 그 게이트를 쥔 채 nvEncMapInputResource 안에서
-	//   드라이버 대기에 들어가면 캡처는 영원히 멈춘다. QHD 60fps 에서
-	//   실제로 그렇게 교착했다.
-	//
-	//   디바이스를 나누면 컨텍스트가 서로 독립이라 그 순환이 없다. 대신
-	//   캡처 결과를 건네받을 길이 필요하고, 그게 이 공유 풀이다.
-	//
-	// 사용법
-	//   Initialize 직후 한 번만 부른다. 여기서 핸들마다
-	//   OpenSharedResource1 과 IDXGIKeyedMutex 조회를 끝내 두므로,
-	//   매 프레임에는 슬롯 번호만 넘기면 된다. 매 프레임 여는 것은
-	//   그 자체가 드라이버 왕복이라 의미가 없다.
-	//
-	//   handles 는 생산자(D3D11DuplicateEngine::GetFramePoolSharedHandle)가
-	//   준 NT 핸들이고, 이 호출이 자기 참조를 따로 잡으므로 생산자가
-	//   먼저 닫아도 된다.
+	// Initialize 이후 Start 이전에 등록한다. 등록 실패 시 기존 풀은 유지한다.
+	// 크기·포맷·샘플 구성이 일치하는 단일 mip·단일 keyed mutex 텍스처만 지원한다.
+	// 열린 COM 참조와 캡처 사용권은 별개다. 반납 콜백까지 사용권을 유지하고,
+	// 모든 입력을 회수한 뒤 캡처 풀을 교체하거나 종료한다.
 	bool RegisterSharedInputPool(const HANDLE* sharedHandles, uint32_t count);
 
 	// =====================================================================
@@ -113,7 +96,7 @@ public:
 	void SetEncodedPacketCallback(EncodedPacketCallback callback, void* userData);
 
 	// 파이프라인이 프레임을 유실하거나 정지했을 때 통지받는다.
-	// 콜백은 엔코더 완료 스레드에서 호출되므로 블로킹 작업을 하면 안 된다.
+	// 콜백은 입력 또는 완료 스레드에서 호출되므로 블로킹 작업을 하면 안 된다.
 	void SetErrorCallback(ErrorCallback callback, void* userData);
 
 	// EnqueueFrame 으로 넘긴 프레임을 인코더가 다 썼거나 버렸을 때 부른다.

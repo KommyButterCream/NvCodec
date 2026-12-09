@@ -88,16 +88,27 @@ void EncodeThread::Run()
 		{
 			// 인코더 슬롯이 없어 이 프레임을 버린다.
 			m_inputQueue->ReleaseReadFrame();
+			if (m_encoder->IsFaulted())
+			{
+				m_inputQueue->Shutdown();
+				break;
+			}
 			continue;
 		}
 
-		const bool prepareSucceeded =
+		const HRESULT prepareResult =
 			m_encoder->StageFrameFromSharedSlot(
 				static_cast<uint32_t>(frameItem->inputFrame.sourceSlotId));
 
 		m_inputQueue->ReleaseReadFrame();
 
-		if (!prepareSucceeded)
+		if (FAILED(prepareResult))
+		{
+			m_encoder->HandleSharedInputFailure(prepareResult);
+			break;
+		}
+
+		if (prepareResult == S_FALSE)
 		{
 			continue;
 		}

@@ -1063,77 +1063,75 @@ void D3D11NvEncoder_Impl::Destroy()
 // 프레임마다 하면 이 구조를 도입한 이유가 사라진다.
 bool D3D11NvEncoder_Impl::RegisterSharedInputPool(const HANDLE* sharedHandles, uint32_t count)
 {
-	UnregisterSharedInputPool();
-
-	if (!sharedHandles || count == 0)
-		return false;
-
-	if (!m_D3D11Device)
-	{
-		printf_s("[NVENC ERROR] RegisterSharedInputPool before Initialize.\n");
-		return false;
-	}
-
-	// OpenSharedResource1 은 ID3D11Device1 부터다.
-	ID3D11Device1* device1 = nullptr;
-	HRESULT hr = m_D3D11Device->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&device1));
-	if (FAILED(hr) || !device1)
-	{
-		printf_s("[NVENC ERROR] ID3D11Device1 is not available (hr 0x%08X).\n", static_cast<unsigned int>(hr));
-		return false;
-	}
-
-	m_sharedInputTextures = new (std::nothrow) ID3D11Texture2D * [count] {};
-	m_sharedInputMutexes = new (std::nothrow) IDXGIKeyedMutex * [count] {};
-	if (!m_sharedInputTextures || !m_sharedInputMutexes)
-	{
-		device1->Release();
-		UnregisterSharedInputPool();
-		return false;
-	}
-
-	// 중간 슬롯에서 실패해도 이미 연 리소스를 정리할 수 있도록 먼저 설정한다.
-	// 배열은 nullptr 로 초기화되어 아직 열지 않은 슬롯도 안전하게 정리된다.
-	m_sharedInputCount = count;
-	for (uint32_t i = 0; i < count; ++i)
-	{
-		if (!sharedHandles[i])
-		{
-			printf_s("[NVENC ERROR] shared handle %u is null.\n", i);
-			device1->Release();
-			UnregisterSharedInputPool();
-			return false;
-		}
-
-		hr = device1->OpenSharedResource1(
-			sharedHandles[i], __uuidof(ID3D11Texture2D),
-			reinterpret_cast<void**>(&m_sharedInputTextures[i]));
-		if (FAILED(hr) || !m_sharedInputTextures[i])
-		{
-			// 가장 흔한 원인은 두 디바이스가 서로 다른 어댑터인 것이다.
-			printf_s("[NVENC ERROR] OpenSharedResource1 failed for slot %u (hr 0x%08X)."
-				" are both devices on the same adapter?\n", i, static_cast<unsigned int>(hr));
-			device1->Release();
-			UnregisterSharedInputPool();
-			return false;
-		}
-
-		hr = m_sharedInputTextures[i]->QueryInterface(
-			__uuidof(IDXGIKeyedMutex), reinterpret_cast<void**>(&m_sharedInputMutexes[i]));
-		if (FAILED(hr) || !m_sharedInputMutexes[i])
-		{
-			printf_s("[NVENC ERROR] the shared texture for slot %u has no keyed mutex"
-				" (producer must create it with D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX).\n", i);
-			device1->Release();
-			UnregisterSharedInputPool();
-			return false;
-		}
-	}
-
-	device1->Release();
-
-	printf_s("[NVENC] shared input pool registered : %u slots\n", count);
-	return true;
+    if (!sharedHandles || count == 0 || !m_encoderHandle || !m_D3D11Device
+        || !m_bgraTextures || !m_bgraTextures[0]
+        || m_inputSessionStarted || m_encodeThread || IsFaulted())
+        return false;
+    ID3D11Device1* device1 = nullptr;
+    HRESULT hr = m_D3D11Device->QueryInterface(IID_PPV_ARGS(&device1));
+    if (FAILED(hr))
+        return false;
+    auto** textures = new (std::nothrow) ID3D11Texture2D*[count] {};
+    auto** mutexes = new (std::nothrow) IDXGIKeyedMutex*[count] {};
+    // 실패한 임시 풀만 정리하여 기존 등록 풀을 보존한다.
+    const auto cleanup = [&]()
+    {
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            if (mutexes) SafeRelease(mutexes[i]);
+            if (textures) SafeRelease(textures[i]);
+        }
+        delete[] mutexes;
+        delete[] textures;
+        SafeRelease(device1);
+    };
+    if (!textures || !mutexes)
+    {
+        cleanup();
+        return false;
+    }
+    D3D11_TEXTURE2D_DESC expected = {};
+    m_bgraTextures[0]->GetDesc(&expected);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        if (!sharedHandles[i] || sharedHandles[i] == INVALID_HANDLE_VALUE)
+        {
+            cleanup();
+            return false;
+        }
+        hr = device1->OpenSharedResource1(sharedHandles[i], IID_PPV_ARGS(&textures[i]));
+        if (FAILED(hr))
+        {
+            printf_s("[NVENC ERROR] Open shared input failed. slot=%u hr=0x%08X\n",
+                i, static_cast<unsigned int>(hr));
+            cleanup();
+            return false;
+        }
+        D3D11_TEXTURE2D_DESC actual = {};
+        textures[i]->GetDesc(&actual);
+        const bool compatible = actual.Width == expected.Width && actual.Height == expected.Height
+            && actual.Format == expected.Format && actual.MipLevels == 1 && actual.ArraySize == 1
+            && actual.SampleDesc.Count == expected.SampleDesc.Count
+            && actual.SampleDesc.Quality == expected.SampleDesc.Quality
+            && (actual.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX) != 0;
+        if (!compatible)
+        {
+            cleanup();
+            return false;
+        }
+        hr = textures[i]->QueryInterface(IID_PPV_ARGS(&mutexes[i]));
+        if (FAILED(hr))
+        {
+            cleanup();
+            return false;
+        }
+    }
+    UnregisterSharedInputPool();
+    m_sharedInputTextures = textures;
+    m_sharedInputMutexes = mutexes;
+    m_sharedInputCount = count;
+    SafeRelease(device1);
+    return true;
 }
 
 void D3D11NvEncoder_Impl::UnregisterSharedInputPool()
@@ -1285,64 +1283,44 @@ void D3D11NvEncoder_Impl::SetErrorCallback(ErrorCallback callback, void* userDat
 	::ReleaseSRWLockExclusive(&m_callbackLock);
 }
 
-// 별도 device의 공유 텍스처를 keyed mutex로 보호하며 복사한다.
-//
-// 뮤텍스를 잡고 있는 구간은 CopyResource 하나다. 그게 끝나면 이 디바이스
-// 안에 BGRA 사본이 생기므로 공유 텍스처는 바로 놓는다. 뒤에 오는 NV12
-// 변환과 nvEncMapInputResource / nvEncEncodePicture 는 전부 이 디바이스
-// 안의 일이고, 그것들이 드라이버 안에서 얼마나 오래 블로킹하든 생산자
-// 쪽은 아무 영향을 받지 않는다. 이 구조의 전부가 그 한 줄에 있다.
-bool D3D11NvEncoder_Impl::StageFrameFromSharedSlot(uint32_t slot)
+// 공유 원본 접근은 keyed mutex로 보호하고, 이후 변환은 인코더 사본을 사용한다.
+HRESULT D3D11NvEncoder_Impl::StageFrameFromSharedSlot(uint32_t slot)
 {
-	if (!m_encoderHandle)
-	{
-		printf_s("[NVENC ERROR] Encoder handle is not initialized.\n");
-		return false;
-	}
+    if (!m_encoderHandle) return E_UNEXPECTED;
+    if (!m_D3D11Device || !m_D3D11Context || !m_sharedInputTextures
+        || !m_sharedInputMutexes || !m_bgraTextures) return E_POINTER;
+    if (slot >= m_sharedInputCount) return E_INVALIDARG;
+    if (!CanSubmitFrame()) return S_FALSE;
+    const uint32_t inputSlot = GetInputSlotIndex();
+    if (inputSlot >= m_encodeSlotCount) return E_UNEXPECTED;
+    ID3D11Texture2D* source = m_sharedInputTextures[slot];
+    ID3D11Texture2D* destination = m_bgraTextures[inputSlot];
+    IDXGIKeyedMutex* mutex = m_sharedInputMutexes[slot];
+    if (!source || !destination || !mutex) return E_POINTER;
+    const HRESULT acquired = mutex->AcquireSync(
+        NVENC_SHARED_INPUT_MUTEX_KEY, NVENC_SHARED_INPUT_MUTEX_TIMEOUT_MS);
+    if (acquired == WAIT_TIMEOUT) return S_FALSE;
+    if (acquired == WAIT_ABANDONED) return HRESULT_FROM_WIN32(WAIT_ABANDONED);
+    if (acquired != S_OK) return FAILED(acquired) ? acquired : E_FAIL;
+    {
+        D3D11ImmediateContextGuard guard(m_contextGate);
+        m_D3D11Context->CopyResource(destination, source);
+        // GPU 명령 제출이다. CPU에서 복사 완료를 기다리는 것은 아니다.
+        m_D3D11Context->Flush();
+    }
+    const HRESULT released = mutex->ReleaseSync(NVENC_SHARED_INPUT_MUTEX_KEY);
+    if (released != S_OK) return FAILED(released) ? released : E_FAIL;
+    return m_D3D11Device->GetDeviceRemovedReason();
+}
 
-	if (!m_sharedInputTextures || !m_sharedInputMutexes || slot >= m_sharedInputCount)
-	{
-		printf_s("[NVENC ERROR] shared input slot %u is out of range (count %u).\n", slot, m_sharedInputCount);
-		return false;
-	}
-
-	if (!CanSubmitFrame())
-		return false;
-
-	if (!m_D3D11Context)
-	{
-		printf_s("[D3D11 Context ERROR] D3D11 Context is not initialized.\n");
-		return false;
-	}
-
-	ID3D11Texture2D* sourceTexture = m_sharedInputTextures[slot];
-	IDXGIKeyedMutex* keyedMutex = m_sharedInputMutexes[slot];
-	if (!sourceTexture || !keyedMutex)
-		return false;
-
-	const uint32_t inputSlot = GetInputSlotIndex();
-	ID3D11Texture2D* dstTexture = m_bgraTextures[inputSlot];
-
-	// 타임아웃은 유한하다. 생산자가 이 슬롯을 놓지 않았으면 이 프레임을
-	// 버린다 — 기다리면 이 구조를 도입한 이유가 사라진다.
-	const HRESULT acquireResult = keyedMutex->AcquireSync(
-		NVENC_SHARED_INPUT_MUTEX_KEY, NVENC_SHARED_INPUT_MUTEX_TIMEOUT_MS);
-	if (acquireResult != S_OK)
-		return false;
-
-	{
-		D3D11ImmediateContextGuard contextGuard(m_contextGate);
-		m_D3D11Context->CopyResource(dstTexture, sourceTexture);
-
-		// 복사를 GPU 로 밀어 둔다. 여기서 밀지 않으면 뮤텍스를 놓은 뒤에
-		// 생산자가 원본을 덮어쓰기 시작하는데 우리 복사는 아직 큐에만
-		// 있을 수 있다.
-		m_D3D11Context->Flush();
-	}
-
-	keyedMutex->ReleaseSync(NVENC_SHARED_INPUT_MUTEX_KEY);
-
-	return true;
+void D3D11NvEncoder_Impl::HandleSharedInputFailure(HRESULT hr)
+{
+    ::InterlockedExchange(&m_acceptingFrames, FALSE);
+    if (m_inputQueue) m_inputQueue->Shutdown();
+    // pending 기록을 비우기 전에 완료 워커의 접근을 끝낸다.
+    if (m_encodeCompletionThread) m_encodeCompletionThread->Shutdown();
+    printf_s("[NVENC ERROR] Shared input failed. hr=0x%08X\n", static_cast<unsigned int>(hr));
+    EnterFaultedState(NvEncErrorCode::SharedInputFailed);
 }
 
 void D3D11NvEncoder_Impl::RequestKeyFrame()

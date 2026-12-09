@@ -1,5 +1,10 @@
 #pragma once
 
+#include <cstdint> // for std::int32_t, std::uint32_t, std::uint64_t, std::uint8_t
+
+#include <d3d11.h>
+#include <wrl/client.h>
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -11,6 +16,8 @@
 #include "NvEncConfig.h"
 #include "NvEncPacket.h"
 
+#include <memory> // for std::unique_ptr
+
 struct ID3D11Device;
 struct ID3D11DeviceContext;
 struct ID3D11Texture2D;
@@ -21,7 +28,7 @@ class EncodeCompletionThread;
 class EncodeFrameQueue;
 class EncodeThread;
 
-enum class NvEncSlotStatus : uint8_t
+enum class NvEncSlotStatus : std::uint8_t
 {
 	Error = 0,
 	NotReady,
@@ -33,7 +40,7 @@ enum class NvEncSlotStatus : uint8_t
 // NotReady  : 아직 완료되지 않음. 슬롯을 그대로 유지한다.
 // FrameLost : 프레임 1장을 버렸지만 슬롯은 회수했다. 파이프라인은 계속 돈다.
 // Fatal     : 슬롯을 안전하게 회수할 수 없다. 이미 faulted 상태로 진입해 있다.
-enum class NvEncCompletionResult : uint8_t
+enum class NvEncCompletionResult : std::uint8_t
 {
 	Completed = 0,
 	NotReady,
@@ -43,17 +50,17 @@ enum class NvEncCompletionResult : uint8_t
 
 struct NvEncPacketBuffer
 {
-	uint8_t* streamData = nullptr;
-	uint32_t streamDataSize = 0;
-	uint32_t streamDataCapacity = 0;
+	std::unique_ptr<std::uint8_t[]> streamData;
+	std::uint32_t streamDataSize = 0;
+	std::uint32_t streamDataCapacity = 0;
 	NV_ENC_PIC_TYPE pictureType = NV_ENC_PIC_TYPE::NV_ENC_PIC_TYPE_UNKNOWN;
-	uint64_t timestamp = 0;
+	std::uint64_t timestamp = 0;
 	bool isKeyFrame = false;
 };
 
 struct NvEncPendingFrame
 {
-	uint64_t frameId = 0;
+	std::uint64_t frameId = 0;
 	alignas(4) volatile LONG submitted = FALSE;
 };
 
@@ -68,7 +75,7 @@ public:
 	// =====================================================================
 	// 생성 / 소멸
 	// =====================================================================
-	D3D11NvEncoder_Impl() = default;
+	D3D11NvEncoder_Impl();
 	~D3D11NvEncoder_Impl();
 
 	D3D11NvEncoder_Impl(const D3D11NvEncoder_Impl&) = delete;
@@ -86,7 +93,7 @@ public:
 	// =====================================================================
 	// 공유 입력 풀 (생산자 디바이스 연결)
 	// =====================================================================
-	bool RegisterSharedInputPool(const HANDLE* sharedHandles, uint32_t count);
+	bool RegisterSharedInputPool(const HANDLE* sharedHandles, std::uint32_t count);
 	void UnregisterSharedInputPool();
 
 	// =====================================================================
@@ -112,18 +119,18 @@ public:
 	// =====================================================================
 	// 프레임 투입
 	// =====================================================================
-	HRESULT StageFrameFromSharedSlot(uint32_t slot);
+	HRESULT StageFrameFromSharedSlot(std::uint32_t slot);
 	void HandleSharedInputFailure(HRESULT hr);
 	void RequestKeyFrame();
-	bool SubmitFrame(uint64_t frameId);
-	bool WaitForPendingFrames(uint32_t timeoutMilliseconds) const;
+	bool SubmitFrame(std::uint64_t frameId);
+	bool WaitForPendingFrames(std::uint32_t timeoutMilliseconds) const;
 
 	// =====================================================================
 	// 상태 / 설정 조회
 	// =====================================================================
 	void GetConfig(NvEncConfig& config) const;
 	bool CanSubmitFrame() const;
-	uint32_t GetPendingFrameCount() const;
+	std::uint32_t GetPendingFrameCount() const;
 	bool IsFaulted() const;
 
 private:
@@ -169,7 +176,6 @@ private:
 
 	bool CreatePacketBuffers();
 	void DestroyPacketBuffers();
-	void ReleasePacketBuffer(NvEncPacketBuffer& packetBuffer);
 
 	bool CreatePendingFrames();
 	void DestroyPendingFrames();
@@ -182,31 +188,31 @@ private:
 	static void QueueFrameReleaseCallback(const NvEncInputFrame& frame, void* userData);
 
 	// --- 인코드 파이프라인 ---
-	bool MapInputResource(uint32_t slot);
-	bool UnmapInputResource(uint32_t slot);
+	bool MapInputResource(std::uint32_t slot);
+	bool UnmapInputResource(std::uint32_t slot);
 
-	bool EncodePicture(uint32_t slot);
-	NvEncSlotStatus WaitForEncodeCompletion(uint32_t slot, bool block);
-	bool ReadEncodedBitstream(uint32_t slot, NvEncPacket& packet);
+	bool EncodePicture(std::uint32_t slot);
+	NvEncSlotStatus WaitForEncodeCompletion(std::uint32_t slot, bool block);
+	bool ReadEncodedBitstream(std::uint32_t slot, NvEncPacket& packet);
 	bool Flush();
 
 	// 가장 오래된 제출 프레임 하나를 끝낸다 — 완료 대기, 비트스트림 회수,
 	// 입력 리소스 unmap, 슬롯 반납까지. 완료 스레드가 호출한다.
 	NvEncCompletionResult ProcessEncodeCompletion(bool block);
-	void ClearPendingFrame(uint32_t slot);
+	void ClearPendingFrame(std::uint32_t slot);
 	void AbortPendingFrames();
 	void SignalAllSlotsFree();
 
 	// --- 입력 리소스 등록 ---
 	bool RegisterResource(void* buffer, NV_ENC_INPUT_RESOURCE_TYPE resourceType,
-		uint32_t width, uint32_t height, uint32_t pitch, NV_ENC_BUFFER_FORMAT bufferFormat, NV_ENC_BUFFER_USAGE bufferUsage,
+		std::uint32_t width, std::uint32_t height, std::uint32_t pitch, NV_ENC_BUFFER_FORMAT bufferFormat, NV_ENC_BUFFER_USAGE bufferUsage,
 		NV_ENC_REGISTERED_PTR& registeredResource);
 
-	bool RegisterInputResources(void** inputFrames, uint32_t inputFrameCount, NV_ENC_INPUT_RESOURCE_TYPE resourceType,
-		uint32_t width, uint32_t height, uint32_t pitch, NV_ENC_BUFFER_FORMAT bufferFormat);
+	bool RegisterInputResources(void** inputFrames, std::uint32_t inputFrameCount, NV_ENC_INPUT_RESOURCE_TYPE resourceType,
+		std::uint32_t width, std::uint32_t height, std::uint32_t pitch, NV_ENC_BUFFER_FORMAT bufferFormat);
 
-	bool SetConverterOutputTextures(ID3D11Texture2D** textures, uint32_t bufferCount);
-	bool SetConverterInputTextures(ID3D11Texture2D** textures, uint32_t bufferCount);
+	bool SetConverterOutputTextures(ID3D11Texture2D** textures, std::uint32_t bufferCount);
+	bool SetConverterInputTextures(ID3D11Texture2D** textures, std::uint32_t bufferCount);
 
 	// --- 오류 / 콜백 통지 ---
 	void EnterFaultedState(NvEncErrorCode errorCode);
@@ -214,15 +220,15 @@ private:
 	void InvokeErrorCallback(NvEncErrorCode errorCode);
 
 	// --- 조회 ---
-	uint32_t GetInputSlotIndex() const;
-	uint32_t GetOutputSlotIndex() const;
-	HANDLE GetCompletionEvent(uint32_t slot);
+	std::uint32_t GetInputSlotIndex() const;
+	std::uint32_t GetOutputSlotIndex() const;
+	HANDLE GetCompletionEvent(std::uint32_t slot);
 
-	int32_t GetCapabilityValue(GUID guidCodec, NV_ENC_CAPS capsToQuery);
-	uint32_t GetEncodeWidth() const;
-	uint32_t GetEncodeHeight() const;
-	uint32_t GetMaxEncodeWidth() const;
-	uint32_t GetMaxEncodeHeight() const;
+	std::int32_t GetCapabilityValue(GUID guidCodec, NV_ENC_CAPS capsToQuery);
+	std::uint32_t GetEncodeWidth() const;
+	std::uint32_t GetEncodeHeight() const;
+	std::uint32_t GetMaxEncodeWidth() const;
+	std::uint32_t GetMaxEncodeHeight() const;
 	NV_ENC_BUFFER_FORMAT GetPixelFormat() const;
 	DXGI_FORMAT GetD3D11Format(NV_ENC_BUFFER_FORMAT bufferFormat) const;
 
@@ -230,8 +236,8 @@ private:
 	// =====================================================================
 	// 초기화 시점에 정해지고 이후 바뀌지 않는 것들
 	// =====================================================================
-	ID3D11Device* m_D3D11Device = nullptr;
-	ID3D11DeviceContext* m_D3D11Context = nullptr;
+	Microsoft::WRL::ComPtr<ID3D11Device> m_D3D11Device;
+	Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_D3D11Context;
 	ID3D11ImmediateContextGate* m_contextGate = nullptr;
 
 	void* m_encoderHandle = nullptr;
@@ -241,58 +247,59 @@ private:
 	NV_ENC_INITIALIZE_PARAMS m_initParameters = {};
 	NV_ENC_CONFIG m_nvencConfig = {};
 
-	uint32_t m_width = 0;
-	uint32_t m_height = 0;
-	uint32_t m_encodeSlotCount = 1;
+	std::uint32_t m_width = 0;
+	std::uint32_t m_height = 0;
+	std::uint32_t m_encodeSlotCount = 1;
 
 	// =====================================================================
 	// 슬롯 리소스
 	// =====================================================================
-	D3D11VideoProcessorNV12* m_converter = nullptr;
+	std::unique_ptr<D3D11VideoProcessorNV12> m_converter;
 
-	NvEncPacketBuffer* m_packetBuffers = nullptr;
-	NvEncPendingFrame* m_pendingFrames = nullptr;
-	NV_ENC_REGISTERED_PTR* m_registeredResources = nullptr;
-	NV_ENC_INPUT_PTR* m_mappedInputBuffers = nullptr;
-	NV_ENC_OUTPUT_PTR* m_bitstreamBuffers = nullptr;
+	std::unique_ptr<NvEncPacketBuffer[]> m_packetBuffers;
+	std::unique_ptr<NvEncPendingFrame[]> m_pendingFrames;
 
-	ID3D11Texture2D** m_bgraTextures = nullptr;
-	ID3D11Texture2D** m_nv12Textures = nullptr;
+	std::unique_ptr<NV_ENC_REGISTERED_PTR[]> m_registeredResources;
+	std::unique_ptr<NV_ENC_INPUT_PTR[]> m_mappedInputBuffers;
+	std::unique_ptr<NV_ENC_OUTPUT_PTR[]> m_bitstreamBuffers;
+
+	std::unique_ptr<Microsoft::WRL::ComPtr<ID3D11Texture2D>[]> m_bgraTextures;
+	std::unique_ptr<Microsoft::WRL::ComPtr<ID3D11Texture2D>[]> m_nv12Textures;
 
 	// 생산자 디바이스가 만든 공유 텍스처를 이 디바이스에서 연 결과.
 	// RegisterSharedInputPool 에서 한 번 채우고 Destroy 까지 그대로 둔다.
-	ID3D11Texture2D** m_sharedInputTextures = nullptr;
-	IDXGIKeyedMutex** m_sharedInputMutexes = nullptr;
-	uint32_t m_sharedInputCount = 0;
+	std::unique_ptr<Microsoft::WRL::ComPtr<ID3D11Texture2D>[]> m_sharedInputTextures;
+	std::unique_ptr<Microsoft::WRL::ComPtr<IDXGIKeyedMutex>[]> m_sharedInputMutexes;
+	std::uint32_t m_sharedInputCount = 0;
 
 	// =====================================================================
 	// 이벤트 / 스레드
 	// =====================================================================
-	HANDLE* m_slotCompletionEvents = nullptr;
+	std::unique_ptr<HANDLE[]> m_slotCompletionEvents;
 	HANDLE m_eosCompletionEvent = nullptr;
 
 	// Initialize 에서 만들고 Destroy 끝에서 닫는다. 엔코더 수명 전체에 걸쳐 유효.
 	HANDLE m_allSlotsFreeEvent = nullptr;
 	HANDLE m_frameSubmittedEvent = nullptr;
 
-	EncodeCompletionThread* m_encodeCompletionThread = nullptr;
+	std::unique_ptr<EncodeCompletionThread> m_encodeCompletionThread;
 
 	// 큐 펌프. 앱이 StartEncodeThread 를 부를 때만 생성된다.
-	EncodeThread* m_encodeThread = nullptr;
+	std::unique_ptr<EncodeThread> m_encodeThread;
 
 	// 유입 큐. 소비자가 이 인코더 하나뿐이라 인코더가 소유한다.
-	EncodeFrameQueue* m_inputQueue = nullptr;
+	std::unique_ptr<EncodeFrameQueue> m_inputQueue;
 
 	// =====================================================================
 	// 투입 측 — 엔코드 스레드가 쓴다
 	// =====================================================================
-	alignas(64) uint64_t m_timestamp = 0;
-	uint32_t m_inputSequence = 0;
+	alignas(64) std::uint64_t m_timestamp = 0;
+	std::uint32_t m_inputSequence = 0;
 
 	// =====================================================================
 	// 완료 측 — 완료 스레드가 쓴다
 	// =====================================================================
-	alignas(64) uint32_t m_outputSequence = 0;
+	alignas(64) std::uint32_t m_outputSequence = 0;
 
 	// =====================================================================
 	// 양쪽이 함께 갱신하는 동기 카운터

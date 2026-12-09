@@ -36,13 +36,7 @@ public:
 		uint32_t bufferCount);
 
 	bool Convert(uint32_t slot);
-
 	void Destroy();
-
-
-public:
-	void SaveNV12ToFile(ID3D11Texture2D* NV12Texture, const char* fileName);
-	void SaveNV12ToFile(uint32_t slot, const char* fileName);
 
 private:
 	void ReleaseInputViews();

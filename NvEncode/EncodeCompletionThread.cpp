@@ -1,4 +1,4 @@
-﻿#include "pch.h"
+#include "pch.h"
 #include "EncodeCompletionThread.h"
 
 #include "D3D11NvEncoder_Impl.h"
@@ -73,7 +73,7 @@ void EncodeCompletionThread::Run()
 			continue;
 		}
 
-		const NvEncCompletionResult result = encoder->ProcessEncodeCompletion(true, true);
+		const NvEncCompletionResult result = encoder->ProcessEncodeCompletion(true);
 		if (result == NvEncCompletionResult::Completed)
 		{
 			consecutiveLostFrames = 0;

@@ -1,4 +1,4 @@
-﻿#include "pch.h"
+#include "pch.h"
 #include "D3D11NvEncoder_Impl.h"
 #include "D3D11NvEncoder.h"   // for NVENC_SHARED_INPUT_MUTEX_*
 
@@ -12,7 +12,7 @@
 #include "EncodeFrameQueue.h"
 
 #include <new> // for std::nothrow
-#include <stdio.h> // for printf_s, fopen_s, fwrite
+#include <stdio.h> // for printf_s
 
 
 namespace
@@ -49,54 +49,6 @@ namespace
 
 #define NVENC_API_CALL(call) \
     CheckNvEncodeAPICall((call), #call, __FUNCTION__, __FILE__, __LINE__)
-
-	// 저지연 목적에서는 프리셋보다 튜닝이 지연을 결정한다.
-	// UltraLow 와 Low 가 같은 프리셋을 쓰는 것은 의도적이다 —
-	// 프리셋을 낮추면 화질이 같이 떨어지므로, 먼저 튜닝만 바꿔 효과를 재고
-	// 필요하면 그때 프리셋을 조정한다.
-	GUID ToPresetGuid(NvEncLatencyMode mode)
-	{
-		switch (mode)
-		{
-		case NvEncLatencyMode::UltraLow: return NV_ENC_PRESET_P3_GUID;
-		case NvEncLatencyMode::Low:      return NV_ENC_PRESET_P3_GUID;
-		case NvEncLatencyMode::Quality:  return NV_ENC_PRESET_P5_GUID;
-		default:                         return NV_ENC_PRESET_P3_GUID;
-		}
-	}
-
-	NV_ENC_TUNING_INFO ToTuningInfo(NvEncLatencyMode mode)
-	{
-		switch (mode)
-		{
-		case NvEncLatencyMode::UltraLow: return NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
-		case NvEncLatencyMode::Low:      return NV_ENC_TUNING_INFO_LOW_LATENCY;
-		case NvEncLatencyMode::Quality:  return NV_ENC_TUNING_INFO_HIGH_QUALITY;
-		default:                         return NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
-		}
-	}
-
-	GUID ToProfileGuid(NvEncH264Profile profile)
-	{
-		switch (profile)
-		{
-		case NvEncH264Profile::Baseline: return NV_ENC_H264_PROFILE_BASELINE_GUID;
-		case NvEncH264Profile::Main:     return NV_ENC_H264_PROFILE_MAIN_GUID;
-		case NvEncH264Profile::High:     return NV_ENC_H264_PROFILE_HIGH_GUID;
-		default:                         return NV_ENC_H264_PROFILE_HIGH_GUID;
-		}
-	}
-
-	NV_ENC_PARAMS_RC_MODE ToRateControlMode(NvEncRateControl rateControl)
-	{
-		switch (rateControl)
-		{
-		case NvEncRateControl::ConstantBitrate: return NV_ENC_PARAMS_RC_CBR;
-		case NvEncRateControl::VariableBitrate: return NV_ENC_PARAMS_RC_VBR;
-		case NvEncRateControl::ConstantQP:      return NV_ENC_PARAMS_RC_CONSTQP;
-		default:                                return NV_ENC_PARAMS_RC_CBR;
-		}
-	}
 
 	// 저지연 기본값: VBV 를 1 프레임 분량으로 잡는다.
 	// 이보다 크면 복잡한 장면에서 프레임 하나가 부풀어 전송이 늦어지고,
@@ -152,19 +104,10 @@ bool D3D11NvEncoder_Impl::Initialize(
 		return false;
 	}
 
-	// maxWidth / maxHeight 는 런타임 해상도 변경의 상한이다.
-	// 지정했다면 현재 해상도보다 작을 수 없다.
-	if ((config.maxWidth > 0 && config.maxWidth < config.width)
-		|| (config.maxHeight > 0 && config.maxHeight < config.height))
+	// NV12 크기와 주기적 IDR 설정을 확인한다.
+	if ((config.width % 2U) != 0U || (config.height % 2U) != 0U || config.gopLengthFrames == 0)
 	{
-		printf_s("[NVENC ERROR] maxWidth/maxHeight (%ux%u) must not be smaller than width/height (%ux%u).\n",
-			config.maxWidth, config.maxHeight, config.width, config.height);
-		return false;
-	}
-
-	if (config.enableIntraRefresh && config.intraRefreshPeriodFrames < 2)
-	{
-		printf_s("[NVENC ERROR] intraRefreshPeriodFrames must be at least 2.\n");
+		printf_s("[NVENC ERROR] Invalid NV12 dimensions or GOP length.\n");
 		return false;
 	}
 
@@ -181,7 +124,6 @@ bool D3D11NvEncoder_Impl::Initialize(
 	m_width = config.width;
 	m_height = config.height;
 	m_encodeSlotCount = config.encodeSlotCount;
-	m_asyncPipelineEnabled = config.enableAsyncPipeline;
 
 	m_timestamp = 0;
 	m_inputSequence = 0;
@@ -191,11 +133,6 @@ bool D3D11NvEncoder_Impl::Initialize(
 	::InterlockedExchange(&m_acceptingFrames, FALSE);
 
 	::InterlockedExchange(&m_faulted, FALSE);
-	::InterlockedExchange(&m_debugFailOutputCount, 0);
-	::InterlockedExchange64(&m_submittedFrameCount, 0);
-	::InterlockedExchange64(&m_completedFrameCount, 0);
-	::InterlockedExchange64(&m_lostFrameCount, 0);
-
 
 	if (!CreatePipelineEvents())
 	{
@@ -223,7 +160,7 @@ bool D3D11NvEncoder_Impl::Initialize(
 
 	// 완료 스레드는 반드시 게이트 밖에서 시작한다.
 	// 게이트를 잡은 채로 띄우면 그 스레드가 게이트를 요구하는 순간 데드락이다.
-	if (m_asyncPipelineEnabled && !CreateEncodeCompletionThread())
+	if (!CreateEncodeCompletionThread())
 	{
 		printf_s("[NVENC ERROR] Initialize stage failed: CreateEncodeCompletionThread.\n");
 		Destroy();
@@ -231,8 +168,7 @@ bool D3D11NvEncoder_Impl::Initialize(
 	}
 
 	// 유입 큐. 소비자가 인코드 스레드 하나뿐이라 여기서 만들어 소유한다.
-	// 동기 파이프라인에는 큐가 없다 — 호출자가 직접 EncodeSync 를 돌린다.
-	if (m_asyncPipelineEnabled && !CreateInputQueue(config.inputQueueDepth))
+	if (!CreateInputQueue())
 	{
 		printf_s("[NVENC ERROR] Initialize stage failed: CreateInputQueue.\n");
 		Destroy();
@@ -384,16 +320,15 @@ fail_device:
 
 void D3D11NvEncoder_Impl::ApplyInitOnlyConfig(const NvEncConfig& config)
 {
-	// 프리셋 / 튜닝 / 프로파일 / GOP 구조.
-	// 전부 nvEncReconfigureEncoder 로는 바꿀 수 없는 항목이다.
+	// 초기화 시 고정된 저지연 H.264 설정을 적용한다.
 
-	m_initParameters.presetGUID = ToPresetGuid(config.latencyMode);
-	m_initParameters.tuningInfo = ToTuningInfo(config.latencyMode);
-	m_nvencConfig.profileGUID = ToProfileGuid(config.profile);
+	m_initParameters.presetGUID = NV_ENC_PRESET_P3_GUID;
+	m_initParameters.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
+	m_nvencConfig.profileGUID = NV_ENC_H264_PROFILE_HIGH_GUID;
 
 	NV_ENC_CONFIG_H264& h264 = m_nvencConfig.encodeCodecConfig.h264Config;
 	h264.chromaFormatIDC = 1;
-	h264.repeatSPSPPS = config.repeatSequenceHeader ? 1U : 0U;
+	h264.repeatSPSPPS = 1U;
 
 	// 스트림에 색공간을 명시한다. 없으면 수신측이 추측하고 색이 틀어진다.
 	// 컨버터가 RGB full range 를 BT.709 로 변환하므로 그에 맞춘다.
@@ -408,44 +343,20 @@ void D3D11NvEncoder_Impl::ApplyInitOnlyConfig(const NvEncConfig& config)
 	// B 프레임은 NEED_MORE_INPUT 을 유발해 그 가정을 깬다.
 	m_nvencConfig.frameIntervalP = 1;
 
-	if (config.enableIntraRefresh)
-	{
-		// 주기적 IDR 대신 매 프레임의 일부만 intra 로 인코딩해서
-		// 프레임 크기를 균일하게 만든다. IDR 주기마다 지연이 튀는 것을 없앤다.
-		//
-		// SDK 제약: gopLength 가 NVENC_INFINITE_GOPLENGTH 가 아니면
-		// intra refresh 는 무시된다. idrPeriod 도 같이 무한으로 둬야
-		// 드라이버가 IDR 을 끼워넣지 않는다.
-		m_nvencConfig.gopLength = NVENC_INFINITE_GOPLENGTH;
-		h264.idrPeriod = NVENC_INFINITE_GOPLENGTH;
-		h264.enableIntraRefresh = 1;
-		h264.intraRefreshPeriod = config.intraRefreshPeriodFrames;
-
-		// intraRefreshCnt 는 intraRefreshPeriod 보다 작아야 한다(SDK).
-		// 한 주기 전체에 걸쳐 퍼뜨려야 프레임당 intra 영역이 가장 작아진다.
-		h264.intraRefreshCnt = (config.intraRefreshPeriodFrames > 1)
-			? config.intraRefreshPeriodFrames - 1U
-			: 1U;
-	}
-	else
-	{
-		// intra refresh 를 쓰지 않으면 gopLength 와 idrPeriod 를 일치시킨다.
-		// 서로 다르면 IDR 이 아닌 I 프레임이 중간에 끼는데, 그 프레임은
-		// IDR 만큼 크면서 신규 수신자의 진입점이 되지 못한다.
-		m_nvencConfig.gopLength = config.gopLengthFrames;
-		h264.idrPeriod = config.gopLengthFrames;
-		h264.enableIntraRefresh = 0;
-		h264.intraRefreshPeriod = 0;
-		h264.intraRefreshCnt = 0;
-	}
+	// 주기적 IDR을 사용한다.
+	m_nvencConfig.gopLength = config.gopLengthFrames;
+	h264.idrPeriod = config.gopLengthFrames;
+	h264.enableIntraRefresh = 0;
+	h264.intraRefreshPeriod = 0;
+	h264.intraRefreshCnt = 0;
 
 	m_initParameters.encodeGUID = NV_ENC_CODEC_H264_GUID;
 	m_initParameters.encodeWidth = config.width;
 	m_initParameters.encodeHeight = config.height;
 	m_initParameters.darWidth = config.width;
 	m_initParameters.darHeight = config.height;
-	m_initParameters.maxEncodeWidth = (config.maxWidth > 0) ? config.maxWidth : config.width;
-	m_initParameters.maxEncodeHeight = (config.maxHeight > 0) ? config.maxHeight : config.height;
+	m_initParameters.maxEncodeWidth = config.width;
+	m_initParameters.maxEncodeHeight = config.height;
 	m_initParameters.enablePTD = 1;
 	m_initParameters.reportSliceOffsets = 0;
 	m_initParameters.enableSubFrameWrite = 0;
@@ -456,45 +367,31 @@ void D3D11NvEncoder_Impl::ApplyInitOnlyConfig(const NvEncConfig& config)
 
 void D3D11NvEncoder_Impl::ApplyRateControlConfig(const NvEncConfig& config)
 {
-	// nvEncReconfigureEncoder 로 갱신할 수 있는 항목만 여기서 다룬다.
-
-	m_initParameters.frameRateNum = config.frameRateNumerator;
-	m_initParameters.frameRateDen = config.frameRateDenominator;
-
-	NV_ENC_RC_PARAMS& rc = m_nvencConfig.rcParams;
-	rc.rateControlMode = ToRateControlMode(config.rateControl);
-	rc.averageBitRate = config.averageBitrateBps;
-	rc.maxBitRate = (config.maxBitrateBps > 0) ? config.maxBitrateBps : config.averageBitrateBps;
-
-	// VBV(HRD) 버퍼는 인코더가 한 번에 몰아 쓸 수 있는 비트 예산이다.
-	// 프리셋 기본값은 프리셋 자신의 비트레이트 기준으로 계산돼 있어서,
-	// averageBitRate 만 덮어쓰면 둘이 어긋난 채로 남는다.
-	// 저지연에서는 1 프레임 분량이 정석이다.
-	rc.vbvBufferSize = (config.vbvBufferSizeBits > 0)
-		? config.vbvBufferSizeBits
-		: ComputeSingleFrameVbvBits(
-			config.averageBitrateBps, config.frameRateNumerator, config.frameRateDenominator);
-	rc.vbvInitialDelay = rc.vbvBufferSize;
-
-	// 단일 프레임 VBV + CBR 에서 I 프레임이 P 프레임 대비 몇 배까지
-	// 비트를 쓸 수 있는지. 1 이면 키프레임도 예산을 넘기지 않아
-	// 키프레임 구간의 지연 스파이크가 사라진다.
-	rc.lowDelayKeyFrameScale = (config.latencyMode == NvEncLatencyMode::UltraLow) ? 1U : 2U;
-
-	rc.enableMinQP = (config.minQP > 0) ? 1U : 0U;
-	rc.enableMaxQP = (config.maxQP > 0) ? 1U : 0U;
-	if (config.minQP > 0)
-		rc.minQP = { config.minQP, config.minQP, config.minQP };
-	if (config.maxQP > 0)
-		rc.maxQP = { config.maxQP, config.maxQP, config.maxQP };
-
-	rc.targetQuality = (config.rateControl == NvEncRateControl::VariableBitrate)
-		? config.targetQuality : 0U;
-
-	if (config.rateControl == NvEncRateControl::ConstantQP)
-		rc.constQP = { config.constantQP, config.constantQP, config.constantQP };
-
-	rc.enableAQ = config.enableAdaptiveQuantization ? 1U : 0U;
+    m_initParameters.frameRateNum = config.frameRateNumerator;
+    m_initParameters.frameRateDen = config.frameRateDenominator;
+    NV_ENC_RC_PARAMS& rc = m_nvencConfig.rcParams;
+    rc.rateControlMode = NV_ENC_PARAMS_RC_CBR;
+    rc.averageBitRate = config.averageBitrateBps;
+    rc.maxBitRate = config.averageBitrateBps;
+    // 비트레이트와 FPS로 한 프레임 분량의 VBV를 계산한다.
+    const uint32_t bits = ComputeSingleFrameVbvBits(
+        config.averageBitrateBps, config.frameRateNumerator, config.frameRateDenominator);
+    rc.vbvBufferSize = bits > 0U ? bits : 1U;
+    rc.vbvInitialDelay = rc.vbvBufferSize;
+    rc.lowDelayKeyFrameScale = 1;
+    // 프리셋의 선택 기능을 명시적으로 비활성화한다.
+    rc.enableMinQP = 0;
+    rc.enableMaxQP = 0;
+    rc.minQP = {};
+    rc.maxQP = {};
+    rc.constQP = {};
+    rc.targetQuality = 0;
+    rc.targetQualityLSB = 0;
+    rc.enableAQ = 0;
+    rc.enableTemporalAQ = 0;
+    rc.aqStrength = 0;
+    rc.enableLookahead = 0;
+    rc.lookaheadDepth = 0;
 }
 
 bool D3D11NvEncoder_Impl::InitializeEncoder()
@@ -519,8 +416,8 @@ bool D3D11NvEncoder_Impl::InitializeEncoder()
 	if (!NVENC_API_CALL(m_nvenc.nvEncGetEncodePresetConfigEx(
 		m_encoderHandle,
 		NV_ENC_CODEC_H264_GUID,
-		ToPresetGuid(m_userConfig.latencyMode),
-		ToTuningInfo(m_userConfig.latencyMode),
+		NV_ENC_PRESET_P3_GUID,
+		NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
 		&presetConfig)))
 	{
 		return false;
@@ -535,11 +432,10 @@ bool D3D11NvEncoder_Impl::InitializeEncoder()
 	ApplyInitOnlyConfig(m_userConfig);
 	ApplyRateControlConfig(m_userConfig);
 
-	// async 여부는 하드웨어 지원에 달려 있다. 지원하지 않으면 0 이 되고
-	// completion event 없이 blocking lock 으로 동작한다.
-	m_initParameters.enableEncodeAsync = m_asyncPipelineEnabled
-		? GetCapabilityValue(NV_ENC_CODEC_H264_GUID, NV_ENC_CAPS::NV_ENC_CAPS_ASYNC_ENCODE_SUPPORT)
-		: 0U;
+	m_initParameters.enableEncodeAsync =
+		GetCapabilityValue(
+			NV_ENC_CODEC_H264_GUID,
+			NV_ENC_CAPS::NV_ENC_CAPS_ASYNC_ENCODE_SUPPORT);
 
 	return NVENC_API_CALL(m_nvenc.nvEncInitializeEncoder(m_encoderHandle, &m_initParameters));
 }
@@ -1145,94 +1041,16 @@ void D3D11NvEncoder_Impl::Destroy()
 	SafeRelease(m_D3D11Context);
 	SafeRelease(m_D3D11Device);
 	m_contextGate = nullptr;
+	m_inputSessionStarted = false;
+	m_frameReleaseCallback = nullptr;
+	m_frameReleaseUserData = nullptr;
 }
 
 // =============================================================================
 // 재설정
 // =============================================================================
 
-bool D3D11NvEncoder_Impl::InitOnlyFieldsDiffer(const NvEncConfig& a, const NvEncConfig& b)
-{
-	return a.width != b.width
-		|| a.height != b.height
-		|| a.maxWidth != b.maxWidth
-		|| a.maxHeight != b.maxHeight
-		|| a.encodeSlotCount != b.encodeSlotCount
-		|| a.enableAsyncPipeline != b.enableAsyncPipeline
-		|| a.latencyMode != b.latencyMode
-		|| a.profile != b.profile
-		|| a.enableIntraRefresh != b.enableIntraRefresh
-		|| a.intraRefreshPeriodFrames != b.intraRefreshPeriodFrames
-		|| a.gopLengthFrames != b.gopLengthFrames
-		|| a.repeatSequenceHeader != b.repeatSequenceHeader;
-}
 
-NvEncReconfigureResult D3D11NvEncoder_Impl::Reconfigure(const NvEncConfig& config, bool forceIdr)
-{
-	if (!m_encoderHandle || IsFaulted())
-		return NvEncReconfigureResult::NotInitialized;
-
-	if (config.averageBitrateBps == 0
-		|| config.frameRateNumerator == 0
-		|| config.frameRateDenominator == 0)
-	{
-		printf_s("[NVENC ERROR] Reconfigure rejected: bitrate and frame rate must be non-zero.\n");
-		return NvEncReconfigureResult::InvalidConfig;
-	}
-
-	// 동시에 들어오는 Reconfigure 를 직렬화하고, m_userConfig 를 일관되게 읽는다.
-	::AcquireSRWLockExclusive(&m_configLock);
-
-	if (InitOnlyFieldsDiffer(m_userConfig, config))
-	{
-		::ReleaseSRWLockExclusive(&m_configLock);
-		printf_s("[NVENC ERROR] Reconfigure rejected: an init-only field changed."
-			" Resolution, buffer count, latency mode, profile and GOP structure"
-			" require Destroy() then Initialize().\n");
-		return NvEncReconfigureResult::InitOnlyFieldChanged;
-	}
-
-	if (memcmp(&m_userConfig, &config, sizeof(NvEncConfig)) == 0 && !forceIdr)
-	{
-		::ReleaseSRWLockExclusive(&m_configLock);
-		return NvEncReconfigureResult::NoChange;
-	}
-
-	ApplyRateControlConfig(config);
-
-	NV_ENC_RECONFIGURE_PARAMS reconfigureParams = {};
-	reconfigureParams.version = NV_ENC_RECONFIGURE_PARAMS_VER;
-	reconfigureParams.reInitEncodeParams = m_initParameters;
-	reconfigureParams.reInitEncodeParams.encodeConfig = &m_nvencConfig;
-	reconfigureParams.resetEncoder = 0;
-	reconfigureParams.forceIDR = forceIdr ? 1U : 0U;
-
-	bool applied = false;
-	{
-		// NVENC 는 내부적으로 D3D11 을 만질 수 있고, 이 호출은 엔코드 스레드의
-		// EncodePicture 와 겹칠 수 있다. 게이트로 직렬화한다.
-		D3D11ImmediateContextGuard contextGuard(m_contextGate);
-		applied = NVENC_API_CALL(
-			m_nvenc.nvEncReconfigureEncoder(m_encoderHandle, &reconfigureParams));
-	}
-
-	if (!applied)
-	{
-		// 실패했으면 이전 설정을 파라메터에 되돌려 놓는다.
-		ApplyRateControlConfig(m_userConfig);
-		::ReleaseSRWLockExclusive(&m_configLock);
-		return NvEncReconfigureResult::DriverRejected;
-	}
-
-	m_userConfig = config;
-	::ReleaseSRWLockExclusive(&m_configLock);
-
-	printf_s("[NVENC] Reconfigured. %u bps, %u/%u fps, vbv %u bits%s\n",
-		config.averageBitrateBps, config.frameRateNumerator, config.frameRateDenominator,
-		m_nvencConfig.rcParams.vbvBufferSize, forceIdr ? ", forced IDR" : "");
-
-	return NvEncReconfigureResult::Applied;
-}
 
 // =============================================================================
 // 공유 입력 풀 (생산자 디바이스 연결)
@@ -1347,15 +1165,10 @@ void D3D11NvEncoder_Impl::UnregisterSharedInputPool()
 
 bool D3D11NvEncoder_Impl::StartEncodeThread()
 {
-	// 큐는 Initialize 가 만든다. 없다는 것은 동기 파이프라인이라는 뜻이고,
-	// 그때는 아무도 출력을 회수하지 않아 이 스레드가 곧 정지한다.
-	if (!m_inputQueue)
-	{
-		printf_s("[NVENC ERROR] StartEncodeThread requires the async pipeline.\n");
-		return false;
-	}
-
-	StopEncodeThread();
+	if (!m_encoderHandle || !m_inputQueue || !m_inputQueue->IsRunning()
+        || !m_frameReleaseCallback || m_sharedInputCount == 0
+        || IsFaulted() || m_inputSessionStarted || m_encodeThread)
+        return false;
 
 	m_encodeThread = new (std::nothrow) EncodeThread();
 	if (!m_encodeThread)
@@ -1370,9 +1183,7 @@ bool D3D11NvEncoder_Impl::StartEncodeThread()
 		return false;
 	}
 
-	// 워커가 생기기 전에 걸어 둔 콜백을 이제 넘긴다.
-	m_encodeThread->SetKeyFrameRequestCallback(m_keyFrameRequestCallback, m_keyFrameRequestUserData);
-
+	m_inputSessionStarted = true;
 	return true;
 }
 
@@ -1383,13 +1194,13 @@ void D3D11NvEncoder_Impl::StopEncodeThread()
 		return;
 	}
 
-	// 소멸자가 Shutdown 을 부르지만, 통계를 마지막으로 한 번 걷어둔다.
+	// 입력 제출을 끝낸 뒤 워커와 진행 중인 입력 반납을 기다린다.
 	m_encodeThread->Shutdown();
 	delete m_encodeThread;
 	m_encodeThread = nullptr;
 }
 
-bool D3D11NvEncoder_Impl::CreateInputQueue(uint32_t depth)
+bool D3D11NvEncoder_Impl::CreateInputQueue()
 {
 	DestroyInputQueue();
 
@@ -1397,9 +1208,8 @@ bool D3D11NvEncoder_Impl::CreateInputQueue(uint32_t depth)
 	if (!m_inputQueue)
 		return false;
 
-	// 큐에는 우리 정적 함수를 걸어 둔다. 앱 콜백은 언제든 갈아끼울 수 있어야
-	// 하는데, 큐의 콜백은 Initialize 시점에 고정되기 때문이다.
-	if (!m_inputQueue->Initialize(depth, QueueFrameReleaseCallback, this))
+	// 큐는 내부 전달 함수를 사용하고, 앱 반납 콜백은 세션 동안 고정한다.
+	if (!m_inputQueue->Initialize(QueueFrameReleaseCallback, this))
 	{
 		DestroyInputQueue();
 		return false;
@@ -1420,7 +1230,7 @@ void D3D11NvEncoder_Impl::DestroyInputQueue()
 	m_inputQueue = nullptr;
 }
 
-void D3D11NvEncoder_Impl::QueueFrameReleaseCallback(NvEncInputFrame& frame, void* userData)
+void D3D11NvEncoder_Impl::QueueFrameReleaseCallback(const NvEncInputFrame& frame, void* userData)
 {
 	D3D11NvEncoder_Impl* self = static_cast<D3D11NvEncoder_Impl*>(userData);
 	if (!self)
@@ -1435,17 +1245,24 @@ void D3D11NvEncoder_Impl::QueueFrameReleaseCallback(NvEncInputFrame& frame, void
 
 void D3D11NvEncoder_Impl::SetFrameReleaseCallback(NvEncFrameReleaseCallback callback, void* userData)
 {
+	if (m_inputSessionStarted)
+	{
+		printf_s("[NVENC ERROR] Release callback is fixed until Destroy.\n");
+		return;
+	}
 	m_frameReleaseUserData = userData;
-	::MemoryBarrier();
 	m_frameReleaseCallback = callback;
 }
 
-bool D3D11NvEncoder_Impl::EnqueueFrame(const NvEncInputFrame& frame, bool forceKeyFrame)
+bool D3D11NvEncoder_Impl::EnqueueFrame(const NvEncInputFrame& frame)
 {
-	if (!m_inputQueue)
-		return false;
-
-	return m_inputQueue->EnqueueFrame(frame, forceKeyFrame);
+    if (!m_encoderHandle || !m_inputQueue || !m_inputSessionStarted || !m_encodeThread
+        || !m_frameReleaseCallback || frame.inputToken == 0 || frame.sourceSlotId < 0
+        || ::ReadAcquire(&m_acceptingFrames) == FALSE || IsFaulted())
+        return false;
+    if (static_cast<uint64_t>(frame.sourceSlotId) >= m_sharedInputCount)
+        return false;
+    return m_inputQueue->EnqueueFrame(frame);
 }
 
 // =============================================================================
@@ -1468,62 +1285,7 @@ void D3D11NvEncoder_Impl::SetErrorCallback(ErrorCallback callback, void* userDat
 	::ReleaseSRWLockExclusive(&m_callbackLock);
 }
 
-void D3D11NvEncoder_Impl::SetKeyFrameRequestCallback(bool (*callback)(void*), void* userData)
-{
-	// 워커가 아직 없어도 기억해 둔다.
-	//
-	// 앱은 Initialize 직후 콜백을 걸고 StartEncodeThread 를 나중에 부른다.
-	// 예전에는 m_encodeThread 가 nullptr 이면 그냥 버렸고, 그래서 IDR 강제가
-	// 영영 동작하지 않았다. 세션의 첫 프레임은 어차피 IDR 이라 처음 붙은
-	// 뷰어만 화면을 받았고, 그 뒤에 붙는 뷰어는 오지 않는 키프레임을
-	// 기다렸다. 디코더 쪽은 m_frameCallback 을 같은 이유로 들고 있다.
-	m_keyFrameRequestCallback = callback;
-	m_keyFrameRequestUserData = userData;
-
-	if (m_encodeThread)
-	{
-		m_encodeThread->SetKeyFrameRequestCallback(callback, userData);
-	}
-}
-
-// =============================================================================
-// 프레임 투입
-// =============================================================================
-
-bool D3D11NvEncoder_Impl::StageFrame(ID3D11Texture2D* bgraTexture)
-{
-	// Encode 를 수행하기 위한 텍스쳐를 BGRA Texture Pool 에 복사한다.
-	if (!m_encoderHandle)
-	{
-		printf_s("[NVENC ERROR] Encoder handle is not initialized.\n");
-		return false;
-	}
-	if (!CanSubmitFrame())
-	{
-		return false;
-	}
-
-	if (!m_D3D11Context)
-	{
-		printf_s("[D3D11 Context ERROR] D3D11 Context is not initialized.\n");
-		return false;
-	}
-
-	const uint32_t inputSlot = GetInputSlotIndex();
-
-	ID3D11Texture2D* dstTexture = m_bgraTextures[inputSlot];
-
-	// GPU -> GPU copy
-	{
-		D3D11ImmediateContextGuard contextGuard(m_contextGate);
-		m_D3D11Context->CopyResource(dstTexture, bgraTexture);
-	}
-
-	return true;
-}
-
-// StageFrame 과 하는 일은 같다. 다른 점은 원본이 다른 디바이스가
-// 만든 공유 텍스처라서 keyed mutex 를 잡아야 한다는 것뿐이다.
+// 별도 device의 공유 텍스처를 keyed mutex로 보호하며 복사한다.
 //
 // 뮤텍스를 잡고 있는 구간은 CopyResource 하나다. 그게 끝나면 이 디바이스
 // 안에 BGRA 사본이 생기므로 공유 텍스처는 바로 놓는다. 뒤에 오는 NV12
@@ -1614,7 +1376,6 @@ bool D3D11NvEncoder_Impl::SubmitFrame(uint64_t frameId)
 	::InterlockedExchange(&pendingFrame.submitted, TRUE);
 	m_inputSequence++;
 	::InterlockedIncrement(&m_pendingFrameCount);
-	::InterlockedIncrement64(&m_submittedFrameCount);
 
 	// pending 을 올린 "뒤에" 리셋해야 한다. 올리기 전 값으로 판단하면
 	// 그 사이에 완료 스레드가 pending 을 0 으로 만들며 SetEvent 한 것을
@@ -1632,18 +1393,6 @@ bool D3D11NvEncoder_Impl::SubmitFrame(uint64_t frameId)
 	if (m_frameSubmittedEvent)
 		::SetEvent(m_frameSubmittedEvent);
 	return true;
-}
-
-bool D3D11NvEncoder_Impl::EncodeSync(NvEncPacket& encodeResultPacket)
-{
-	if (m_asyncPipelineEnabled)
-		return false;
-
-	if (!SubmitFrame(0))
-		return false;
-
-	// 슬롯 회수와 실패 복구는 ProcessEncodeCompletion 에 한 곳으로 모아둔다.
-	return ProcessEncodeCompletion(true, false, &encodeResultPacket) == NvEncCompletionResult::Completed;
 }
 
 bool D3D11NvEncoder_Impl::WaitForPendingFrames(uint32_t timeoutMilliseconds) const
@@ -1919,23 +1668,12 @@ bool D3D11NvEncoder_Impl::Flush()
 	if (!sendSucceeded)
 		return false;
 
-	if (m_asyncPipelineEnabled)
-	{
-		if (m_frameSubmittedEvent)
-			::SetEvent(m_frameSubmittedEvent);
-		if (!WaitForPendingFrames(20'000U))
-			return false;
-	}
-	else
-	{
-		while (GetPendingFrameCount() > 0)
-		{
-			// FrameLost 도 슬롯을 회수하므로 루프는 계속 진행된다.
-			const NvEncCompletionResult result = ProcessEncodeCompletion(true, false);
-			if (result == NvEncCompletionResult::Fatal || result == NvEncCompletionResult::NotReady)
-				return false;
-		}
-	}
+
+	// 완료 스레드가 출력을 회수할 때까지 기다린다.
+	if (m_frameSubmittedEvent)
+		::SetEvent(m_frameSubmittedEvent);
+	if (!WaitForPendingFrames(20'000U))
+		return false;
 
 	if (m_initParameters.enableEncodeAsync == 0U)
 		return true;
@@ -1953,7 +1691,7 @@ bool D3D11NvEncoder_Impl::Flush()
 	return true;
 }
 
-NvEncCompletionResult D3D11NvEncoder_Impl::ProcessEncodeCompletion(bool block, bool invokeCallback, NvEncPacket* outPacket)
+NvEncCompletionResult D3D11NvEncoder_Impl::ProcessEncodeCompletion(bool block)
 {
 	if (!m_encoderHandle || !m_pendingFrames || GetPendingFrameCount() == 0)
 		return NvEncCompletionResult::NotReady;
@@ -1989,8 +1727,7 @@ NvEncCompletionResult D3D11NvEncoder_Impl::ProcessEncodeCompletion(bool block, b
 	// 여기부터는 하드웨어 인코딩이 끝난 상태다.
 	// 아래에서 실패하더라도 슬롯은 반드시 회수해서 파이프라인을 계속 돌린다.
 	NvEncPacket packet = {};
-	const bool packetRetrieved =
-		!ConsumeDebugOutputFailure() && ReadEncodedBitstream(outputSlot, packet);
+	const bool packetRetrieved = ReadEncodedBitstream(outputSlot, packet);
 
 	// Unmap 실패는 매핑이 슬롯에 누적된다는 뜻이라 재사용이 불가능하다.
 	if (!UnmapInputResource(outputSlot))
@@ -2004,8 +1741,6 @@ NvEncCompletionResult D3D11NvEncoder_Impl::ProcessEncodeCompletion(bool block, b
 	if (packetRetrieved)
 	{
 		packet.frameId = pendingFrame.frameId;
-		if (outPacket)
-			*outPacket = packet;
 	}
 
 	// 콜백보다 슬롯 반납을 먼저 한다.
@@ -2021,16 +1756,12 @@ NvEncCompletionResult D3D11NvEncoder_Impl::ProcessEncodeCompletion(bool block, b
 	{
 		// 프레임 1 장만 버리고 계속 간다. 참조 프레임 체인이 끊겼을 수 있으므로
 		// 앱이 키프레임을 다시 요청할 수 있도록 통지한다.
-		::InterlockedIncrement64(&m_lostFrameCount);
 		printf_s("[NVENC WARNING] Encoded packet dropped. slot=%u\n", outputSlot);
 		InvokeErrorCallback(NvEncErrorCode::OutputReadFailed);
 		return NvEncCompletionResult::FrameLost;
 	}
 
-	::InterlockedIncrement64(&m_completedFrameCount);
-
-	if (invokeCallback)
-		InvokeEncodedPacketCallback(packet);
+	InvokeEncodedPacketCallback(packet);
 
 	return NvEncCompletionResult::Completed;
 }
@@ -2057,9 +1788,7 @@ void D3D11NvEncoder_Impl::AbortPendingFrames()
 	{
 		for (uint32_t i = 0; i < m_encodeSlotCount; ++i)
 		{
-			if (::InterlockedExchange(&m_pendingFrames[i].submitted, FALSE) == TRUE)
-				::InterlockedIncrement64(&m_lostFrameCount);
-
+			::InterlockedExchange(&m_pendingFrames[i].submitted, FALSE);
 			m_pendingFrames[i].frameId = 0;
 		}
 	}
@@ -2188,62 +1917,12 @@ void D3D11NvEncoder_Impl::InvokeErrorCallback(NvEncErrorCode errorCode)
 }
 
 // =============================================================================
-// 통계 / 진단
-// =============================================================================
-
-void D3D11NvEncoder_Impl::GetStats(NvEncStats& stats) const
-{
-	stats.submittedFrames = static_cast<uint64_t>(
-		::ReadAcquire64(&m_submittedFrameCount));
-	stats.completedFrames = static_cast<uint64_t>(
-		::ReadAcquire64(&m_completedFrameCount));
-	stats.lostFrames = static_cast<uint64_t>(
-		::ReadAcquire64(&m_lostFrameCount));
-	stats.pendingFrames = GetPendingFrameCount();
-	stats.faulted = IsFaulted();
-
-	// 큐 펌프를 쓰지 않으면 이 값들은 0 으로 남는다.
-	if (m_inputQueue)
-	{
-		stats.droppedInputQueue = m_inputQueue->GetDropCount();
-		stats.dequeuedFrames = m_inputQueue->GetDequeuedCount();
-	}
-
-	if (m_encodeThread)
-	{
-		m_encodeThread->FillStats(stats);
-	}
-}
-
-void D3D11NvEncoder_Impl::DebugFailNextOutputs(uint32_t count)
-{
-	::InterlockedExchange(&m_debugFailOutputCount, static_cast<LONG>(count));
-}
-
-bool D3D11NvEncoder_Impl::ConsumeDebugOutputFailure()
-{
-	// 테스트 훅. 남은 횟수가 있으면 하나 소비하고 실패를 지시한다.
-	LONG remaining = ::ReadAcquire(&m_debugFailOutputCount);
-	while (remaining > 0)
-	{
-		const LONG previous = ::InterlockedCompareExchange(&m_debugFailOutputCount, remaining - 1, remaining);
-		if (previous == remaining)
-			return true;
-		remaining = previous;
-	}
-
-	return false;
-}
-
-// =============================================================================
 // getter / setter
 // =============================================================================
 
 void D3D11NvEncoder_Impl::GetConfig(NvEncConfig& config) const
 {
-	::AcquireSRWLockShared(&m_configLock);
 	config = m_userConfig;
-	::ReleaseSRWLockShared(&m_configLock);
 }
 
 bool D3D11NvEncoder_Impl::CanSubmitFrame() const
@@ -2256,11 +1935,6 @@ bool D3D11NvEncoder_Impl::CanSubmitFrame() const
 uint32_t D3D11NvEncoder_Impl::GetPendingFrameCount() const
 {
 	return static_cast<uint32_t>(::ReadAcquire(&m_pendingFrameCount));
-}
-
-bool D3D11NvEncoder_Impl::IsAsyncPipelineEnabled() const
-{
-	return m_asyncPipelineEnabled;
 }
 
 bool D3D11NvEncoder_Impl::IsFaulted() const

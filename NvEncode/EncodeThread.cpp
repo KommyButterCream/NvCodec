@@ -1,4 +1,6 @@
 #include "pch.h"
+
+#include <cstdint> // for std::uint32_t, std::uint64_t
 #include "EncodeThread.h"
 
 #include "D3D11NvEncoder_Impl.h"
@@ -82,7 +84,7 @@ void EncodeThread::Run()
 			break;
 		}
 
-		const uint64_t frameId = frameItem->inputFrame.frameId;
+		const std::uint64_t frameId = frameItem->inputFrame.frameId;
 
 		if (!m_encoder->CanSubmitFrame())
 		{
@@ -98,7 +100,7 @@ void EncodeThread::Run()
 
 		const HRESULT prepareResult =
 			m_encoder->StageFrameFromSharedSlot(
-				static_cast<uint32_t>(frameItem->inputFrame.sourceSlotId));
+				static_cast<std::uint32_t>(frameItem->inputFrame.sourceSlotId));
 
 		m_inputQueue->ReleaseReadFrame();
 

@@ -1,4 +1,6 @@
 #include "pch.h"
+
+#include <cstdint> // for std::uint32_t
 #include "EncodeCompletionThread.h"
 
 #include "D3D11NvEncoder_Impl.h"
@@ -8,7 +10,7 @@
 namespace
 {
 	// 비트스트림 회수 실패가 이만큼 연속되면 세션이 살아있다고 볼 수 없다.
-	constexpr uint32_t kMaxConsecutiveLostFrames = 8U;
+	constexpr std::uint32_t kMaxConsecutiveLostFrames = 8U;
 }
 
 EncodeCompletionThread::EncodeCompletionThread()
@@ -55,7 +57,7 @@ void EncodeCompletionThread::Run()
 
 	// 단발성 프레임 유실로 스레드를 끝내면 파이프라인이 조용히 영구 정지한다.
 	// 유실은 흘려보내고, 연속으로 누적될 때만 세션을 포기한다.
-	uint32_t consecutiveLostFrames = 0;
+	std::uint32_t consecutiveLostFrames = 0;
 
 	while (!IsStopRequested())
 	{

@@ -112,7 +112,8 @@ public:
 	// =====================================================================
 	// 프레임 투입
 	// =====================================================================
-	bool StageFrameFromSharedSlot(uint32_t slot);
+	HRESULT StageFrameFromSharedSlot(uint32_t slot);
+	void HandleSharedInputFailure(HRESULT hr);
 	void RequestKeyFrame();
 	bool SubmitFrame(uint64_t frameId);
 	bool WaitForPendingFrames(uint32_t timeoutMilliseconds) const;

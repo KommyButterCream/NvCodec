@@ -35,4 +35,5 @@ enum class NvEncErrorCode : uint32_t
 	OutputUnmapFailed,  // Input Resource Unmap 실패. 매핑이 누적되므로 복구 불가
 	SlotRingCorrupted,  // pending 프레임 링 상태 불일치
 	EncoderFaulted,     // 유실이 연속 누적되어 세션을 포기
+	SharedInputFailed,  // 공유 입력 접근 또는 동기화 실패
 };

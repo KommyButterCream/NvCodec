@@ -19,7 +19,6 @@
 #include <mutex> // for std::lock_guard, std::unique_lock, std::mutex
 #include <chrono> // for std::chrono::steady_clock, std::chrono::milliseconds, std::chrono::duration_cast
 
-
 namespace
 {
 	// async 파이프라인이 성립하는 최소 버퍼 수량.
@@ -202,89 +201,62 @@ bool D3D11NvEncoder_Impl::OpenEncodeSession()
 // 게이트를 획득한 상태에서 호출된다. 내부에서 게이트를 다시 잡아서는 안 된다.
 bool D3D11NvEncoder_Impl::CreateEncoderResources()
 {
-	// 단계별 초기화 진행
-	// 실패 시 goto 로 정리 순서 보장
+    // 호출자가 게이트를 보유한다. 최초 오류를 보존하고 생성된 자원만 정리한다.
+    const auto fail = [this](const char* operation)
+    {
+        CheckHResult(E_FAIL, operation);
+        DestroyMappedInputBuffers();
+        DestroyRegisteredResources();
+        DestroyBitstreamBuffers();
+        DestroyCompletionEvents();
+        DestroyEncoder();
+        DestroyBGRAToNV12Converter();
+        DestroyInputTextures();
+        DestroyEncodeSlots();
+        return false;
+    };
 
-	if (!LoadNvEncApi())
-	{
-		CheckHResult(E_FAIL, "LoadNvEncApi");
-		goto fail;
-	}
+    if (!LoadNvEncApi())
+    {
+        return fail("LoadNvEncApi");
+    }
 
-	if (!OpenEncodeSession())
-	{
-		CheckHResult(E_FAIL, "OpenEncodeSession");
-		goto fail;
-	}
+    if (!OpenEncodeSession())
+    {
+        return fail("OpenEncodeSession");
+    }
 
-	if (!InitializeEncoder())
-	{
-		CheckHResult(E_FAIL, "InitializeEncoder");
-		goto fail;
-	}
+    if (!InitializeEncoder())
+    {
+        return fail("InitializeEncoder");
+    }
 
-	if (!CreateBGRAToNV12Converter())
-	{
-		CheckHResult(E_FAIL, "CreateBGRAToNV12Converter");
-		goto fail;
-	}
+    if (!CreateEncodeSlots())
+    {
+        return fail("CreateEncodeSlots");
+    }
 
-	if (!CreateCompletionEvents())
-	{
-		CheckHResult(E_FAIL, "CreateCompletionEvents");
-		goto fail;
-	}
+    if (!CreateBGRAToNV12Converter())
+    {
+        return fail("CreateBGRAToNV12Converter");
+    }
 
-	if (!CreateBitstreamBuffers())
-	{
-		CheckHResult(E_FAIL, "CreateBitstreamBuffers");
-		goto fail;
-	}
+    if (!CreateCompletionEvents())
+    {
+        return fail("CreateCompletionEvents");
+    }
 
-	if (!CreateRegisteredResources())
-	{
-		CheckHResult(E_FAIL, "CreateRegisteredResources");
-		goto fail;
-	}
+    if (!CreateBitstreamBuffers())
+    {
+        return fail("CreateBitstreamBuffers");
+    }
 
-	if (!CreateInputTextures())
-	{
-		CheckHResult(E_FAIL, "CreateInputTextures");
-		goto fail;
-	}
+    if (!CreateInputTextures())
+    {
+        return fail("CreateInputTextures");
+    }
 
-	if (!CreateMappedInputBuffers())
-	{
-		CheckHResult(E_FAIL, "CreateMappedInputBuffers");
-		goto fail;
-	}
-
-	if (!CreatePacketBuffers())
-	{
-		CheckHResult(E_FAIL, "CreatePacketBuffers");
-		goto fail;
-	}
-
-	if (!CreatePendingFrames())
-	{
-		CheckHResult(E_FAIL, "CreatePendingFrames");
-		goto fail;
-	}
-
-	// 완료 스레드는 호출자가 게이트를 해제한 뒤에 시작한다.
-	return true;
-
-fail:
-	DestroyPendingFrames();
-	DestroyPacketBuffers();
-	DestroyMappedInputBuffers();
-	DestroyRegisteredResources();
-	DestroyBitstreamBuffers();
-	DestroyCompletionEvents();
-	DestroyEncoder();
-	DestroyBGRAToNV12Converter();
-	DestroyInputTextures();
-	return false;
+    return true;
 }
 
 void D3D11NvEncoder_Impl::ApplyInitOnlyConfig(const NvEncConfig& config)
@@ -420,12 +392,29 @@ void D3D11NvEncoder_Impl::DestroyEncoder()
 	m_encoderHandle = nullptr;
 }
 
+bool D3D11NvEncoder_Impl::CreateEncodeSlots()
+{
+	m_slots = std::make_unique<NvEncSlot[]>(m_encodeSlotCount);
+
+	return true;
+}
+
+void D3D11NvEncoder_Impl::DestroyEncodeSlots()
+{
+	m_slots.reset();
+	m_packetBuffer = {};
+
+	m_pendingFrameCount = 0;
+	m_inputSequence = 0;
+	m_outputSequence = 0;
+}
+
 bool D3D11NvEncoder_Impl::CreateCompletionEvents()
 {
 	// 비동기로 처리되는 NVENC Encode 완료 이벤트를 통지 받기 위한
 	// 이벤트를 생성 후 NVENC 에 Register 한다.
 
-	if (!m_encoderHandle)
+	if (!m_encoderHandle || !m_slots)
 	{
 		CheckHResult(E_UNEXPECTED, "CreateCompletionEvents");
 		return false;
@@ -435,13 +424,13 @@ bool D3D11NvEncoder_Impl::CreateCompletionEvents()
 		return true;
 
 	// 슬롯마다 완료 이벤트를 만들어 NVENC 에 등록한다
-	m_slotCompletionEvents = std::make_unique<HANDLE[]>(m_encodeSlotCount);
 
 	for (std::uint32_t i = 0; i < m_encodeSlotCount; i++)
 	{
 		// 이벤트 생성
-		m_slotCompletionEvents[i] = ::CreateEvent(nullptr, FALSE, FALSE, nullptr);
-		if (!m_slotCompletionEvents[i])
+		m_slots[i].completionEvent = ::CreateEvent(nullptr, FALSE, FALSE, nullptr);
+
+		if (!m_slots[i].completionEvent)
 		{
 			const DWORD error = ::GetLastError();
 			CheckHResult(error != ERROR_SUCCESS ? HRESULT_FROM_WIN32(error) : E_FAIL, "CreateEvent");
@@ -451,11 +440,12 @@ bool D3D11NvEncoder_Impl::CreateCompletionEvents()
 
 		// NVENC 등록
 		NV_ENC_EVENT_PARAMS eventParams = { NV_ENC_EVENT_PARAMS_VER };
-		eventParams.completionEvent = m_slotCompletionEvents[i];
+		eventParams.completionEvent = m_slots[i].completionEvent;
+
 		if (!CheckNvEncodeApi(m_nvenc.nvEncRegisterAsyncEvent(m_encoderHandle, &eventParams), "nvEncRegisterAsyncEvent"))
 		{
-			::CloseHandle(m_slotCompletionEvents[i]);
-			m_slotCompletionEvents[i] = nullptr;
+			::CloseHandle(m_slots[i].completionEvent);
+			m_slots[i].completionEvent = nullptr;
 			DestroyCompletionEvents();
 			return false;
 		}
@@ -464,8 +454,8 @@ bool D3D11NvEncoder_Impl::CreateCompletionEvents()
 	m_eosCompletionEvent = ::CreateEvent(nullptr, FALSE, FALSE, nullptr);
 	if (!m_eosCompletionEvent)
 	{
-			const DWORD error = ::GetLastError();
-			CheckHResult(error != ERROR_SUCCESS ? HRESULT_FROM_WIN32(error) : E_FAIL, "CreateEvent");
+		const DWORD error = ::GetLastError();
+		CheckHResult(error != ERROR_SUCCESS ? HRESULT_FROM_WIN32(error) : E_FAIL, "CreateEvent");
 		DestroyCompletionEvents();
 		return false;
 	}
@@ -489,14 +479,14 @@ void D3D11NvEncoder_Impl::DestroyCompletionEvents()
 	// 이벤트 핸들을 삭제한다.
 	//
 	// 엔코더 핸들이 이미 사라진 경우에도 통째로 return 하면 안 된다.
-	// Unregister 만 건너뛰고 커널 핸들과 배열은 반드시 해제해야 한다.
+	// Unregister만 건너뛰고 커널 핸들은 반드시 해제해야 한다.
 	const bool canCallNvEnc = (m_encoderHandle != nullptr);
 
-	if (m_slotCompletionEvents)
+	if (m_slots)
 	{
 		for (std::uint32_t i = 0; i < m_encodeSlotCount; i++)
 		{
-			HANDLE& completionEvent = m_slotCompletionEvents[i];
+			HANDLE& completionEvent = m_slots[i].completionEvent;
 			if (completionEvent)
 			{
 				if (canCallNvEnc)
@@ -511,7 +501,6 @@ void D3D11NvEncoder_Impl::DestroyCompletionEvents()
 			}
 		}
 
-		m_slotCompletionEvents.reset();
 	}
 
 	if (m_eosCompletionEvent)
@@ -527,29 +516,21 @@ void D3D11NvEncoder_Impl::DestroyCompletionEvents()
 	}
 }
 
-bool D3D11NvEncoder_Impl::CreateMappedInputBuffers()
-{
-	// NVENC Encoding 을 위한 Input Buffer 를 미리 생성한다.
-	// Encode 수행 함수를 호출할때 NV_ENC_INPUT_PTR 타입 필요.
-	m_mappedInputBuffers = std::make_unique<NV_ENC_INPUT_PTR[]>(m_encodeSlotCount);
-	return (m_mappedInputBuffers != nullptr);
-}
-
 void D3D11NvEncoder_Impl::DestroyMappedInputBuffers()
 {
 	// Input Buffer 해제
 	// Map 되어 있는 리소스가 있다면 해제 해준다.
-	// 엔코더 핸들이 없어도 배열은 해제한다.
+	// 세션이 있으면 핸들을 반납한다. 슬롯 배열은 마지막에 별도로 해제한다.
 	const bool canCallNvEnc = (m_encoderHandle != nullptr);
 
-	if (!m_mappedInputBuffers)
+	if (!m_slots)
 	{
 		return;
 	}
 
 	for (std::uint32_t i = 0; i < m_encodeSlotCount; i++)
 	{
-		NV_ENC_INPUT_PTR& mappedInputBuffer = m_mappedInputBuffers[i];
+		NV_ENC_INPUT_PTR& mappedInputBuffer = m_slots[i].mappedInput;
 		if (mappedInputBuffer)
 		{
 			if (canCallNvEnc)
@@ -558,19 +539,16 @@ void D3D11NvEncoder_Impl::DestroyMappedInputBuffers()
 		}
 	}
 
-	m_mappedInputBuffers.reset();
 }
 
 bool D3D11NvEncoder_Impl::CreateBitstreamBuffers()
 {
 	// NVENC Encode 결과를 저장하기 위한 Output Buffer 생성
-	if (!m_encoderHandle)
+	if (!m_encoderHandle || !m_slots)
 	{
 		CheckHResult(E_UNEXPECTED, "CreateBitstreamBuffers");
 		return false;
 	}
-
-	m_bitstreamBuffers = std::make_unique<NV_ENC_OUTPUT_PTR[]>(m_encodeSlotCount);
 
 	for (std::uint32_t i = 0; i < m_encodeSlotCount; i++)
 	{
@@ -581,7 +559,7 @@ bool D3D11NvEncoder_Impl::CreateBitstreamBuffers()
 			DestroyBitstreamBuffers();
 			return false;
 		}
-		m_bitstreamBuffers[i] = bitstreamBufferParams.bitstreamBuffer;
+		m_slots[i].bitstream = bitstreamBufferParams.bitstreamBuffer;
 	}
 
 	return true;
@@ -590,17 +568,17 @@ bool D3D11NvEncoder_Impl::CreateBitstreamBuffers()
 void D3D11NvEncoder_Impl::DestroyBitstreamBuffers()
 {
 	// Output Buffer 리소스 해제
-	// 엔코더 핸들이 없어도 배열은 해제한다.
+	// 세션이 있으면 핸들을 반납한다. 슬롯 배열은 마지막에 별도로 해제한다.
 	const bool canCallNvEnc = (m_encoderHandle != nullptr);
 
-	if (!m_bitstreamBuffers)
+	if (!m_slots)
 	{
 		return;
 	}
 
 	for (std::uint32_t i = 0; i < m_encodeSlotCount; i++)
 	{
-		NV_ENC_OUTPUT_PTR& bitstreamBuffer = m_bitstreamBuffers[i];
+		NV_ENC_OUTPUT_PTR& bitstreamBuffer = m_slots[i].bitstream;
 		if (bitstreamBuffer)
 		{
 			if (canCallNvEnc)
@@ -609,31 +587,22 @@ void D3D11NvEncoder_Impl::DestroyBitstreamBuffers()
 		}
 	}
 
-	m_bitstreamBuffers.reset();
-}
-
-bool D3D11NvEncoder_Impl::CreateRegisteredResources()
-{
-	// NVENC 내부에서 관리하는 Registered 리소스 핸들을 저장할 공간을 만든다.
-	// NVENC 가 접근하기 위해서는 Encode 호출 전 사전에 미리 Registered 되어야 한다.
-	m_registeredResources = std::make_unique<NV_ENC_REGISTERED_PTR[]>(m_encodeSlotCount);
-	return (m_registeredResources != nullptr);
 }
 
 void D3D11NvEncoder_Impl::DestroyRegisteredResources()
 {
 	// NVENC 내부에서 관리하는 Registered 리소스 해제
-	// 엔코더 핸들이 없어도 배열은 해제한다.
+	// 세션이 있으면 핸들을 반납한다. 슬롯 배열은 마지막에 별도로 해제한다.
 	const bool canCallNvEnc = (m_encoderHandle != nullptr);
 
-	if (!m_registeredResources)
+	if (!m_slots)
 	{
 		return;
 	}
 
 	for (std::uint32_t i = 0; i < m_encodeSlotCount; i++)
 	{
-		NV_ENC_REGISTERED_PTR& registeredResource = m_registeredResources[i];
+		NV_ENC_REGISTERED_PTR& registeredResource = m_slots[i].registeredResource;
 		if (registeredResource)
 		{
 			if (canCallNvEnc)
@@ -642,7 +611,6 @@ void D3D11NvEncoder_Impl::DestroyRegisteredResources()
 		}
 	}
 
-	m_registeredResources.reset();
 }
 
 bool D3D11NvEncoder_Impl::CreateInputTextures()
@@ -656,21 +624,9 @@ bool D3D11NvEncoder_Impl::CreateInputTextures()
 	// D3D11VideoProcessorNV12 에 Input, Output Buffer 로 설정한다.
 	// 이렇게 하여 BGRA -> NV12 변환된 텍스쳐를 그대로 Encode Input 으로 사용 가능하게 된다.
 
-	if (!m_encoderHandle || !m_D3D11Device)
+	if (!m_encoderHandle || !m_D3D11Device || !m_slots)
 	{
 		return CheckHResult(E_UNEXPECTED, "CreateInputTextures: resources");
-	}
-
-	// BGRA->NV12 변환을 수행 하기 위한 Input BGRA 버퍼
-	m_bgraTextures = std::make_unique<Microsoft::WRL::ComPtr<ID3D11Texture2D>[]>(m_encodeSlotCount);
-
-	// BGRA->NV12 변환 결과를 저장하기 위한 Output NV12 버퍼
-	m_nv12Textures = std::make_unique<Microsoft::WRL::ComPtr<ID3D11Texture2D>[]>(m_encodeSlotCount);
-	if (!m_nv12Textures)
-	{
-		// 앞서 할당한 BGRA 배열을 해제하지 않으면 누수한다.
-		DestroyInputTextures();
-		return false;
 	}
 
 	HRESULT hr = S_OK;
@@ -688,7 +644,7 @@ bool D3D11NvEncoder_Impl::CreateInputTextures()
 		texDesc.Usage = D3D11_USAGE_DEFAULT;
 		texDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
 
-		hr = m_D3D11Device->CreateTexture2D(&texDesc, nullptr, m_bgraTextures[i].ReleaseAndGetAddressOf());
+		hr = m_D3D11Device->CreateTexture2D(&texDesc, nullptr, m_slots[i].bgraTexture.ReleaseAndGetAddressOf());
 		if (FAILED(hr))
 		{
 			CheckHResult(hr, "CreateInputTextures");
@@ -711,7 +667,7 @@ bool D3D11NvEncoder_Impl::CreateInputTextures()
 		desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
 		desc.CPUAccessFlags = 0;
 
-		hr = m_D3D11Device->CreateTexture2D(&desc, NULL, m_nv12Textures[i].ReleaseAndGetAddressOf());
+		hr = m_D3D11Device->CreateTexture2D(&desc, NULL, m_slots[i].nv12Texture.ReleaseAndGetAddressOf());
 
 		if (FAILED(hr))
 		{
@@ -734,9 +690,9 @@ bool D3D11NvEncoder_Impl::CreateInputTextures()
 	// D3D11Texture 의 주소만 void* 캐스팅 해서 저장
 	for (std::uint32_t i = 0; i < m_encodeSlotCount; i++)
 	{
-		inputFrames[i] = m_nv12Textures[i].Get();
-		bgraViews[i] = m_bgraTextures[i].Get();
-		nv12Views[i] = m_nv12Textures[i].Get();
+		inputFrames[i] = m_slots[i].nv12Texture.Get();
+		bgraViews[i] = m_slots[i].bgraTexture.Get();
+		nv12Views[i] = m_slots[i].nv12Texture.Get();
 	}
 
 	// NVENC InputResource 로 등록
@@ -769,8 +725,12 @@ bool D3D11NvEncoder_Impl::CreateInputTextures()
 
 void D3D11NvEncoder_Impl::DestroyInputTextures()
 {
-	m_bgraTextures.reset();
-	m_nv12Textures.reset();
+    if (!m_slots) return;
+    for (std::uint32_t i = 0; i < m_encodeSlotCount; ++i)
+    {
+        m_slots[i].bgraTexture.Reset();
+        m_slots[i].nv12Texture.Reset();
+    }
 }
 
 bool D3D11NvEncoder_Impl::CreateBGRAToNV12Converter()
@@ -797,38 +757,6 @@ void D3D11NvEncoder_Impl::DestroyBGRAToNV12Converter()
 		m_converter->Destroy();
 		m_converter.reset();
 	}
-}
-
-bool D3D11NvEncoder_Impl::CreatePacketBuffers()
-{
-	// Encode 결과를 담아 둘 슬롯별 패킷 버퍼 생성
-	// 버퍼 수량 만큼의 공간만 할당하고 실제 Encode Result 저장할 공간은
-	// Bitstream 을 읽어올 때 설정한다.
-	m_packetBuffers = std::make_unique<NvEncPacketBuffer[]>(m_encodeSlotCount);
-
-	return m_packetBuffers != nullptr;
-}
-
-void D3D11NvEncoder_Impl::DestroyPacketBuffers()
-{
-	m_packetBuffers.reset();
-}
-
-
-bool D3D11NvEncoder_Impl::CreatePendingFrames()
-{
-	m_pendingFrames = std::make_unique<NvEncPendingFrame[]>(m_encodeSlotCount);
-
-	return m_pendingFrames != nullptr;
-}
-
-void D3D11NvEncoder_Impl::DestroyPendingFrames()
-{
-	m_pendingFrames.reset();
-
-	m_pendingFrameCount = 0;
-	m_inputSequence = 0;
-	m_outputSequence = 0;
 }
 
 bool D3D11NvEncoder_Impl::CreateEncodeCompletionThread()
@@ -877,8 +805,6 @@ void D3D11NvEncoder_Impl::Destroy()
 	{
 		D3D11ImmediateContextGuard contextGuard(m_contextGate);
 
-		DestroyPendingFrames();
-		DestroyPacketBuffers();
 		DestroyMappedInputBuffers();
 		DestroyRegisteredResources();
 		DestroyBitstreamBuffers();
@@ -887,6 +813,7 @@ void D3D11NvEncoder_Impl::Destroy()
 		// 세션 정리가 끝날 때까지 입력 텍스처의 COM 참조를 유지한다.
 		DestroyBGRAToNV12Converter();
 		DestroyInputTextures();
+		DestroyEncodeSlots();
 
 		// 공유 입력도 이 디바이스의 COM 참조를 소유한다. 모든 GPU 소비자를
 		// 정리한 뒤 텍스처와 keyed mutex 를 함께 놓아야 디바이스도 해제된다.
@@ -919,7 +846,7 @@ bool D3D11NvEncoder_Impl::RegisterSharedInputPool(const HANDLE* sharedHandles, s
 		if (!sharedHandles || count == 0 ||
 			!m_encoderHandle ||
 			!m_D3D11Device ||
-			!m_bgraTextures || !m_bgraTextures[0])
+			!m_slots || !m_slots[0].bgraTexture)
 			return CheckHResult(E_INVALIDARG, "RegisterSharedInputPool", NvEncErrorCode::SharedInputFailed);
 
 		Microsoft::WRL::ComPtr<ID3D11Device1> device1;
@@ -928,11 +855,10 @@ bool D3D11NvEncoder_Impl::RegisterSharedInputPool(const HANDLE* sharedHandles, s
 		if (!CheckHResult(hr, "QueryInterface: ID3D11Device1", NvEncErrorCode::SharedInputFailed))
 			return false;
 
-		auto textures = std::make_unique<Microsoft::WRL::ComPtr<ID3D11Texture2D>[]>(count);
-		auto mutexes = std::make_unique<Microsoft::WRL::ComPtr<IDXGIKeyedMutex>[]>(count);
+		auto inputs = std::make_unique<NvEncSharedInput[]>(count);
 
 		D3D11_TEXTURE2D_DESC expected = {};
-		m_bgraTextures[0]->GetDesc(&expected);
+		m_slots[0].bgraTexture->GetDesc(&expected);
 
 		for (std::uint32_t i = 0; i < count; ++i)
 		{
@@ -941,14 +867,14 @@ bool D3D11NvEncoder_Impl::RegisterSharedInputPool(const HANDLE* sharedHandles, s
 				return CheckHResult(E_INVALIDARG, "RegisterSharedInputPool", NvEncErrorCode::SharedInputFailed);
 			}
 
-			hr = device1->OpenSharedResource1(sharedHandles[i], IID_PPV_ARGS(textures[i].GetAddressOf()));
+			hr = device1->OpenSharedResource1(sharedHandles[i], IID_PPV_ARGS(inputs[i].texture.GetAddressOf()));
 			if (!CheckHResult(hr, "OpenSharedResource1", NvEncErrorCode::SharedInputFailed))
 			{
 				return false;
 			}
 
 			D3D11_TEXTURE2D_DESC actual = {};
-			textures[i]->GetDesc(&actual);
+			inputs[i].texture->GetDesc(&actual);
 			const bool compatible = actual.Width == expected.Width && actual.Height == expected.Height
 				&& actual.Format == expected.Format && actual.MipLevels == 1 && actual.ArraySize == 1
 				&& actual.SampleDesc.Count == expected.SampleDesc.Count
@@ -960,16 +886,15 @@ bool D3D11NvEncoder_Impl::RegisterSharedInputPool(const HANDLE* sharedHandles, s
 				return CheckHResult(E_INVALIDARG, "RegisterSharedInputPool", NvEncErrorCode::SharedInputFailed);
 			}
 
-			hr = textures[i]->QueryInterface(IID_PPV_ARGS(mutexes[i].GetAddressOf()));
+			hr = inputs[i].texture->QueryInterface(IID_PPV_ARGS(inputs[i].mutex.GetAddressOf()));
 			if (!CheckHResult(hr, "QueryInterface: IDXGIKeyedMutex", NvEncErrorCode::SharedInputFailed))
 			{
 				return false;
 			}
 		}
 
-		UnregisterSharedInputPool();
-		m_sharedInputTextures = std::move(textures);
-		m_sharedInputMutexes = std::move(mutexes);
+		// 모두 성공한 뒤 교체하여 실패 시 기존 등록을 유지한다.
+		m_sharedInputs = std::move(inputs);
 		m_sharedInputCount = count;
 
 		return true;
@@ -982,8 +907,7 @@ bool D3D11NvEncoder_Impl::RegisterSharedInputPool(const HANDLE* sharedHandles, s
 
 void D3D11NvEncoder_Impl::UnregisterSharedInputPool()
 {
-	m_sharedInputMutexes.reset();
-	m_sharedInputTextures.reset();
+	m_sharedInputs.reset();
 	m_sharedInputCount = 0;
 }
 
@@ -1128,9 +1052,8 @@ HRESULT D3D11NvEncoder_Impl::StageFrameFromSharedSlot(std::uint32_t slot)
 
 	if (!m_D3D11Device ||
 		!m_D3D11Context ||
-		!m_sharedInputTextures ||
-		!m_sharedInputMutexes ||
-		!m_bgraTextures)
+		!m_sharedInputs ||
+		!m_slots)
 		return E_POINTER;
 
 	if (slot >= m_sharedInputCount)
@@ -1144,16 +1067,16 @@ HRESULT D3D11NvEncoder_Impl::StageFrameFromSharedSlot(std::uint32_t slot)
 	if (inputSlot >= m_encodeSlotCount)
 		return E_UNEXPECTED;
 
-	ID3D11Texture2D* source = m_sharedInputTextures[slot].Get();
-	ID3D11Texture2D* destination = m_bgraTextures[inputSlot].Get();
-	IDXGIKeyedMutex* mutex = m_sharedInputMutexes[slot].Get();
+	ID3D11Texture2D* source = m_sharedInputs[slot].texture.Get();
+	ID3D11Texture2D* destination = m_slots[inputSlot].bgraTexture.Get();
+	IDXGIKeyedMutex* mutex = m_sharedInputs[slot].mutex.Get();
 
 	if (!source || !destination || !mutex)
 		return E_POINTER;
 
-    const auto deadline = std::chrono::steady_clock::now()
-        + std::chrono::milliseconds(NVENC_SHARED_INPUT_MUTEX_TIMEOUT_MS);
-    for (;;)
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(NVENC_SHARED_INPUT_MUTEX_TIMEOUT_MS);
+    
+	for (;;)
     {
         if (!m_acceptingFrames.load() || IsFaulted()) return S_FALSE;
         const HRESULT acquired = mutex->AcquireSync(NVENC_SHARED_INPUT_MUTEX_KEY, 1);
@@ -1196,7 +1119,7 @@ bool D3D11NvEncoder_Impl::SubmitFrame(std::uint64_t frameId)
     bool occupied;
     {
         std::lock_guard<std::mutex> lock(m_pendingMutex);
-        occupied = m_pendingFrames[slot].submitted;
+        occupied = m_slots[slot].pending.submitted;
     }
     if (occupied)
     {
@@ -1218,7 +1141,7 @@ bool D3D11NvEncoder_Impl::SubmitFrame(std::uint64_t frameId)
     {
         std::lock_guard<std::mutex> lock(m_pendingMutex);
         // 제출 중 오류가 발생해도 수락된 입력은 종료 시 정리할 수 있게 기록한다.
-        m_pendingFrames[slot] = { frameId, true };
+        m_slots[slot].pending = { frameId, true };
         ++m_inputSequence;
         ++m_pendingFrameCount;
     }
@@ -1261,13 +1184,13 @@ void D3D11NvEncoder_Impl::RequestCompletionStop()
 bool D3D11NvEncoder_Impl::MapInputResource(std::uint32_t slot)
 {
 	// EncodePicture 가 호출되기 전에 Input Resource Map 수행
-	if (!m_registeredResources || !m_mappedInputBuffers || slot >= m_encodeSlotCount)
+	if (!m_slots || slot >= m_encodeSlotCount)
 		return CheckHResult(E_UNEXPECTED, "MapInputResource: resources");
 
 	NV_ENC_MAP_INPUT_RESOURCE mapInputResource = {};
 
 	mapInputResource.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
-	mapInputResource.registeredResource = m_registeredResources[slot];
+	mapInputResource.registeredResource = m_slots[slot].registeredResource;
 
 	bool mapSucceeded = false;
 	{
@@ -1278,7 +1201,7 @@ bool D3D11NvEncoder_Impl::MapInputResource(std::uint32_t slot)
 	if (!mapSucceeded)
 		return false;
 
-	m_mappedInputBuffers[slot] = mapInputResource.mappedResource;
+	m_slots[slot].mappedInput = mapInputResource.mappedResource;
 
 	return true;
 }
@@ -1286,21 +1209,21 @@ bool D3D11NvEncoder_Impl::MapInputResource(std::uint32_t slot)
 bool D3D11NvEncoder_Impl::UnmapInputResource(std::uint32_t slot)
 {
 	// EncodePicture 가 끝난 뒤 Input Resource Unmap 수행
-	if (!m_mappedInputBuffers || slot >= m_encodeSlotCount)
+	if (!m_slots || slot >= m_encodeSlotCount)
 		return CheckHResult(E_UNEXPECTED, "UnmapInputResource: resources");
 
-	if (m_mappedInputBuffers[slot])
+	if (m_slots[slot].mappedInput)
 	{
 		bool unmapSucceeded = false;
 		{
 			D3D11ImmediateContextGuard contextGuard(m_contextGate);
-			unmapSucceeded = CheckNvEncodeApi(m_nvenc.nvEncUnmapInputResource(m_encoderHandle, m_mappedInputBuffers[slot]), "nvEncUnmapInputResource", NvEncErrorCode::OutputUnmapFailed);
+			unmapSucceeded = CheckNvEncodeApi(m_nvenc.nvEncUnmapInputResource(m_encoderHandle, m_slots[slot].mappedInput), "nvEncUnmapInputResource", NvEncErrorCode::OutputUnmapFailed);
 		}
 
 		if (!unmapSucceeded)
 			return false;
 
-		m_mappedInputBuffers[slot] = nullptr;
+		m_slots[slot].mappedInput = nullptr;
 	}
 
 	return true;
@@ -1310,14 +1233,14 @@ bool D3D11NvEncoder_Impl::EncodePicture(std::uint32_t slot)
 {
 	// 사전에 Registered 된 Input Resource 의 Texture 를 Encode 한다.
 	// 여기서의 Input 은 NV12 타입일 것이고, Output 은 H264 로 Encode 된 Bitstream Buffer 이다.
-	if (!m_encoderHandle || !m_mappedInputBuffers || !m_bitstreamBuffers || slot >= m_encodeSlotCount)
+	if (!m_encoderHandle || !m_slots || slot >= m_encodeSlotCount)
 	{
 		return CheckHResult(E_UNEXPECTED, "EncodePicture: resources");
 	}
 
 	// Input, Output 버퍼를 가져와서 Encode Request
-	NV_ENC_INPUT_PTR inputBuffer = m_mappedInputBuffers[slot];
-	NV_ENC_OUTPUT_PTR outputBuffer = m_bitstreamBuffers[slot];
+	NV_ENC_INPUT_PTR inputBuffer = m_slots[slot].mappedInput;
+	NV_ENC_OUTPUT_PTR outputBuffer = m_slots[slot].bitstream;
 	if (!inputBuffer || !outputBuffer)
 		return false;
 
@@ -1407,7 +1330,7 @@ HRESULT D3D11NvEncoder_Impl::WaitForEncodeCompletion(std::uint32_t slot, HANDLE 
 bool D3D11NvEncoder_Impl::ReadEncodedBitstream(std::uint32_t slot, NvEncPacket& packet)
 {
 	// Encode 완료를 기다리고 H264 로 Encode 된 Bitstream Buffer 를 읽어온다.
-	if (!m_bitstreamBuffers || !m_packetBuffers || slot >= m_encodeSlotCount)
+	if (!m_slots || slot >= m_encodeSlotCount)
 		return CheckHResult(E_UNEXPECTED, "ReadEncodedBitstream: resources");
 
 	// 드라이버가 immediate context를 사용할 수 있으므로 Lock/Unlock도 게이트로 보호한다.
@@ -1416,7 +1339,7 @@ bool D3D11NvEncoder_Impl::ReadEncodedBitstream(std::uint32_t slot, NvEncPacket& 
 
 	NV_ENC_LOCK_BITSTREAM lockBitstreamData = {};
 	lockBitstreamData.version = NV_ENC_LOCK_BITSTREAM_VER;
-	lockBitstreamData.outputBitstream = m_bitstreamBuffers[slot];
+	lockBitstreamData.outputBitstream = m_slots[slot].bitstream;
 	lockBitstreamData.doNotWait = false;
 
 	bool locked = false;
@@ -1428,8 +1351,8 @@ bool D3D11NvEncoder_Impl::ReadEncodedBitstream(std::uint32_t slot, NvEncPacket& 
 	if (!locked)
 		return false;
 
-	// Bitstream Result 를 저장할 슬롯 버퍼 획득
-	NvEncPacketBuffer& packetBuffer = m_packetBuffers[slot];
+	// 완료 워커만 접근하며 출력 콜백이 반환한 뒤 재사용한다.
+	NvEncPacketBuffer& packetBuffer = m_packetBuffer;
 
 	// 새 버퍼 할당에 성공한 뒤 교체한다. 실패하면 기존 버퍼를 유지한다.
 	if (packetBuffer.streamDataCapacity < lockBitstreamData.bitstreamSizeInBytes)
@@ -1519,8 +1442,8 @@ bool D3D11NvEncoder_Impl::ProcessEncodeCompletion(HANDLE stopEvent)
     {
         std::lock_guard<std::mutex> lock(m_pendingMutex);
         if (IsFaulted() || m_completionStopping.load()) return false;
-        valid = m_pendingFrameCount != 0 && m_pendingFrames[slot].submitted;
-        if (valid) frameId = m_pendingFrames[slot].frameId;
+        valid = m_pendingFrameCount != 0 && m_slots[slot].pending.submitted;
+        if (valid) frameId = m_slots[slot].pending.frameId;
     }
     if (!valid)
     {
@@ -1560,7 +1483,8 @@ void D3D11NvEncoder_Impl::ClearPendingFrame(std::uint32_t slot)
 {
     {
         std::lock_guard<std::mutex> lock(m_pendingMutex);
-        m_pendingFrames[slot] = {};
+        // 텍스처와 핸들은 유지하고 제출 정보만 반납한다.
+        m_slots[slot].pending = {};
         ++m_outputSequence;
         --m_pendingFrameCount;
     }
@@ -1598,7 +1522,7 @@ bool D3D11NvEncoder_Impl::RegisterInputResources(void** inputFrames, std::uint32
 	// 등록한 텍스처는 Destroy 까지 살아 있어야 하고, 크기와 수량이 고정이어야 한다.
 	// (inputFrames 배열 자체는 void* 캐스팅용 임시라 호출자가 바로 해제한다)
 
-	if (!inputFrames || !m_registeredResources)
+	if (!inputFrames || !m_slots)
 	{
 		return CheckHResult(E_UNEXPECTED, "RegisterInputResources: resources");
 	}
@@ -1611,16 +1535,16 @@ bool D3D11NvEncoder_Impl::RegisterInputResources(void** inputFrames, std::uint32
 		{
 			for (std::uint32_t cleanupSlot = 0; cleanupSlot < i; ++cleanupSlot)
 			{
-				if (m_registeredResources[cleanupSlot])
+				if (m_slots[cleanupSlot].registeredResource)
 				{
-					CheckNvEncodeApi(m_nvenc.nvEncUnregisterResource(m_encoderHandle, m_registeredResources[cleanupSlot]), "nvEncUnregisterResource");
-					m_registeredResources[cleanupSlot] = nullptr;
+					CheckNvEncodeApi(m_nvenc.nvEncUnregisterResource(m_encoderHandle, m_slots[cleanupSlot].registeredResource), "nvEncUnregisterResource");
+					m_slots[cleanupSlot].registeredResource = nullptr;
 				}
 			}
 			return false;
 		}
 
-		m_registeredResources[i] = registeredPtr;
+		m_slots[i].registeredResource = registeredPtr;
 	}
 
 	return true;
@@ -1712,7 +1636,7 @@ void D3D11NvEncoder_Impl::GetConfig(NvEncConfig& config) const noexcept
 
 bool D3D11NvEncoder_Impl::CanSubmitFrame() const
 {
-    return m_encoderHandle && m_pendingFrames && m_acceptingFrames.load()
+    return m_encoderHandle && m_slots && m_acceptingFrames.load()
         && !IsFaulted() && GetPendingFrameCount() < m_encodeSlotCount;
 }
 
@@ -1744,7 +1668,7 @@ std::uint32_t D3D11NvEncoder_Impl::GetOutputSlotIndex() const
 
 HANDLE D3D11NvEncoder_Impl::GetCompletionEvent(std::uint32_t slot)
 {
-	return m_slotCompletionEvents && slot < m_encodeSlotCount ? m_slotCompletionEvents[slot] : nullptr;
+	return m_slots && slot < m_encodeSlotCount ? m_slots[slot].completionEvent : nullptr;
 }
 
 inline std::uint32_t D3D11NvEncoder_Impl::GetEncodeWidth() const

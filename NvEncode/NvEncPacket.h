@@ -1,6 +1,6 @@
-#pragma once
+﻿#pragma once
 
-#include <cstdint> // for std::int64_t, std::uint16_t, std::uint32_t, std::uint64_t, std::uint8_t
+#include <cstdint> // for std::int32_t, std::int64_t, std::uint16_t, std::uint32_t, std::uint64_t, std::uint8_t
 
 // 공유 입력을 식별하는 정보다. 이 구조체 자체는 텍스처나 사용권을 소유하지 않는다.
 // 호스트는 제출 전에 inputToken에 대응하는 캡처 사용권을 보관한다.

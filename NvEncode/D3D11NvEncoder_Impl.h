@@ -31,14 +31,11 @@ class EncodeCompletionThread;
 class EncodeFrameQueue;
 class EncodeThread;
 
+// 완료 워커가 재사용하는 CPU 비트스트림 저장소다.
 struct NvEncPacketBuffer
 {
-	std::unique_ptr<std::uint8_t[]> streamData;
-	std::uint32_t streamDataSize = 0;
-	std::uint32_t streamDataCapacity = 0;
-	NV_ENC_PIC_TYPE pictureType = NV_ENC_PIC_TYPE::NV_ENC_PIC_TYPE_UNKNOWN;
-	std::uint64_t timestamp = 0;
-	bool isKeyFrame = false;
+    std::unique_ptr<std::uint8_t[]> streamData;
+    std::uint32_t streamDataCapacity = 0;
 };
 
 struct NvEncPendingFrame
@@ -84,6 +81,8 @@ public:
 
 	D3D11NvEncoder_Impl(const D3D11NvEncoder_Impl&) = delete;
 	D3D11NvEncoder_Impl& operator=(const D3D11NvEncoder_Impl&) = delete;
+	D3D11NvEncoder_Impl(D3D11NvEncoder_Impl&&) = delete;
+	D3D11NvEncoder_Impl& operator=(D3D11NvEncoder_Impl&&) = delete;
 
 	// 초기화 / 종료
 	bool Initialize(
@@ -121,9 +120,9 @@ public:
 
 private:
 	void UnregisterSharedInputPool();
-	HRESULT StageFrameFromSharedSlot(std::uint32_t slot);
+	HRESULT StageFrameFromSharedSlot(std::uint32_t sourceSlot, std::uint32_t encodeSlot);
 	void HandleSharedInputFailure(HRESULT hr);
-	bool SubmitFrame(std::uint64_t frameId);
+	bool SubmitFrame(std::uint32_t encodeSlot, std::uint64_t frameId);
 	bool IsInitialized() const noexcept;
 	bool CanSubmitFrame() const;
 
@@ -205,17 +204,17 @@ private:
 	void InvokeErrorCallback(NvEncErrorCode errorCode);
 
 	// --- 조회 ---
-	std::uint32_t GetInputSlotIndex() const;
-	std::uint32_t GetOutputSlotIndex() const;
-	HANDLE GetCompletionEvent(std::uint32_t slot);
+	std::uint32_t GetInputSlotIndex() const noexcept;
+	std::uint32_t GetOutputSlotIndex() const noexcept;
+	HANDLE GetCompletionEvent(std::uint32_t slot) const noexcept;
 
 	std::int32_t GetCapabilityValue(GUID guidCodec, NV_ENC_CAPS capsToQuery);
-	std::uint32_t GetEncodeWidth() const;
-	std::uint32_t GetEncodeHeight() const;
-	std::uint32_t GetMaxEncodeWidth() const;
-	std::uint32_t GetMaxEncodeHeight() const;
-	NV_ENC_BUFFER_FORMAT GetPixelFormat() const;
-	DXGI_FORMAT GetD3D11Format(NV_ENC_BUFFER_FORMAT bufferFormat) const;
+	std::uint32_t GetEncodeWidth() const noexcept;
+	std::uint32_t GetEncodeHeight() const noexcept;
+	std::uint32_t GetMaxEncodeWidth() const noexcept;
+	std::uint32_t GetMaxEncodeHeight() const noexcept;
+	NV_ENC_BUFFER_FORMAT GetPixelFormat() const noexcept;
+	DXGI_FORMAT GetD3D11Format(NV_ENC_BUFFER_FORMAT bufferFormat) const noexcept;
 
 
 private:

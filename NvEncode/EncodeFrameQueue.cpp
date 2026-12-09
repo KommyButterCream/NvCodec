@@ -44,6 +44,8 @@ void EncodeFrameQueue::Shutdown()
             m_pendingFrame = {};
             m_hasPendingFrame = false;
         }
+
+        // 처리 중인 held 프레임은 제출 워커가 사용을 끝낸 뒤 반납한다.
     }
 
     m_cv.notify_all();

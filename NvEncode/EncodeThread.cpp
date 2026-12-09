@@ -82,7 +82,8 @@ void EncodeThread::Run()
         const std::uint64_t frameId = frame->frameId;
         const std::uint32_t sourceSlot = static_cast<std::uint32_t>(frame->sourceSlotId);
 
-        const HRESULT prepareResult = m_encoder->StageFrameFromSharedSlot(sourceSlot);
+        const std::uint32_t encodeSlot = m_encoder->GetInputSlotIndex();
+        const HRESULT prepareResult = m_encoder->StageFrameFromSharedSlot(sourceSlot, encodeSlot);
 
         // 성공·건너뛰기·실패 모두 획득한 입력을 이 지점에서 반납한다.
         m_inputQueue->ReleaseReadFrame();
@@ -98,7 +99,7 @@ void EncodeThread::Run()
             continue;
         }
 
-        if (!m_encoder->SubmitFrame(frameId))
+        if (!m_encoder->SubmitFrame(encodeSlot, frameId))
         {
             if (m_encoder->IsFaulted())
             {

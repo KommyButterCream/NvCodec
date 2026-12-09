@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <mutex> // for std::mutex
 #include <condition_variable> // for std::condition_variable
@@ -20,12 +20,12 @@ public:
     EncodeFrameQueue(EncodeFrameQueue&&) = delete;
     EncodeFrameQueue& operator=(EncodeFrameQueue&&) = delete;
 
-public:
     bool Initialize(ReleaseFrameCallback callback, void* userData);
     void Shutdown();
 
     bool EnqueueFrame(const InputFrame& frame);
 
+    // 단일 소비자 전용. 반환 포인터는 ReleaseReadFrame까지 유효하다.
     InputFrame* AcquireReadFrame();
     void ReleaseReadFrame();
 

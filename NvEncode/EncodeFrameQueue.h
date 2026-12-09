@@ -1,8 +1,6 @@
 #pragma once
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <Windows.h>
+#include <mutex> // for std::mutex
+#include <condition_variable> // for std::condition_variable
 #include "NvEncPacket.h"
 
 // 초기화·소멸은 생산자와 워커가 모두 멈춘 상태에서 호출한다.
@@ -37,6 +35,6 @@ private:
     bool m_running = false;
     ReleaseFrameCallback m_releaseCallback = nullptr;
     void* m_releaseCallbackUserData = nullptr;
-    mutable SRWLOCK m_lock = SRWLOCK_INIT;
-    CONDITION_VARIABLE m_cv = CONDITION_VARIABLE_INIT;
+    mutable std::mutex m_mutex;
+    std::condition_variable m_cv;
 };

@@ -1,25 +1,27 @@
 #include "pch.h"
 #include "EncodeFrameQueue.h"
+#include <mutex> // for std::lock_guard, std::unique_lock, std::mutex
 
 EncodeFrameQueue::~EncodeFrameQueue()
 {
     Shutdown();
-    // 소유자는 워커 종료 후에만 큐를 파괴한다.
     ReleaseReadFrame();
 }
 
 bool EncodeFrameQueue::Initialize(ReleaseFrameCallback callback, void* userData)
 {
-    if (!callback)
+    if (!callback) 
         return false;
 
+    // 초기화·소멸 시에는 생산자와 워커가 이미 정지해야 한다.
     Shutdown();
     ReleaseReadFrame();
-    ::AcquireSRWLockExclusive(&m_lock);
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+
     m_releaseCallback = callback;
     m_releaseCallbackUserData = userData;
     m_running = true;
-    ::ReleaseSRWLockExclusive(&m_lock);
 
     return true;
 }
@@ -27,19 +29,20 @@ bool EncodeFrameQueue::Initialize(ReleaseFrameCallback callback, void* userData)
 void EncodeFrameQueue::Shutdown()
 {
     InputFrame released = {};
-    ::AcquireSRWLockExclusive(&m_lock);
-    m_running = false;
-
-    if (m_hasPendingFrame)
     {
-        released = m_pendingItem.inputFrame;
-        m_pendingItem = {};
-        m_hasPendingFrame = false;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_running = false;
+        if (m_hasPendingFrame)
+        {
+            released = m_pendingItem.inputFrame;
+            m_pendingItem = {};
+            m_hasPendingFrame = false;
+        }
+        // 처리 항목은 해당 워커만 반납한다.
     }
 
-    // 처리 중인 항목은 워커가 반납한다.
-    ::WakeAllConditionVariable(&m_cv);
-    ::ReleaseSRWLockExclusive(&m_lock);
+    m_cv.notify_all();
+
     ReleaseInputFrame(released);
 }
 
@@ -49,21 +52,20 @@ bool EncodeFrameQueue::EnqueueFrame(const InputFrame& frame)
         return false;
 
     InputFrame released = {};
-    ::AcquireSRWLockExclusive(&m_lock);
-    if (!m_running)
     {
-        ::ReleaseSRWLockExclusive(&m_lock);
-        return false;
+        std::lock_guard<std::mutex> lock(m_mutex);
+
+        if (!m_running)
+            return false;
+
+        if (m_hasPendingFrame)
+            released = m_pendingItem.inputFrame;
+
+        m_pendingItem.inputFrame = frame;
+        m_hasPendingFrame = true;
     }
 
-    if (m_hasPendingFrame)
-        released = m_pendingItem.inputFrame;
-
-    m_pendingItem.inputFrame = frame;
-    m_hasPendingFrame = true;
-    ::WakeConditionVariable(&m_cv);
-    ::ReleaseSRWLockExclusive(&m_lock);
-    // 콜백은 락 밖에서 실행하며, 새 입력과 별개로 이전 입력만 반환한다.
+    m_cv.notify_one();
     ReleaseInputFrame(released);
 
     return true;
@@ -71,33 +73,25 @@ bool EncodeFrameQueue::EnqueueFrame(const InputFrame& frame)
 
 EncodeFrameQueue::EncodeFrameItem* EncodeFrameQueue::AcquireReadFrame()
 {
-    ::AcquireSRWLockExclusive(&m_lock);
+    std::unique_lock<std::mutex> lock(m_mutex);
+
     if (m_hasHeldFrame)
-    {
-        ::ReleaseSRWLockExclusive(&m_lock);
         return nullptr;
-    }
 
-    while (m_running && !m_hasPendingFrame)
-    {
-        if (!::SleepConditionVariableSRW(&m_cv, &m_lock, INFINITE, 0))
+    m_cv.wait(
+        lock, 
+        [this] 
         {
-            ::ReleaseSRWLockExclusive(&m_lock);
-            return nullptr;
-        }
-    }
+            return !m_running || m_hasPendingFrame; 
+        });
 
-    if (!m_running)
-    {
-        ::ReleaseSRWLockExclusive(&m_lock);
+    if (!m_running) 
         return nullptr;
-    }
 
     m_heldItem = m_pendingItem;
     m_pendingItem = {};
     m_hasPendingFrame = false;
     m_hasHeldFrame = true;
-    ::ReleaseSRWLockExclusive(&m_lock);
 
     return &m_heldItem;
 }
@@ -105,33 +99,28 @@ EncodeFrameQueue::EncodeFrameItem* EncodeFrameQueue::AcquireReadFrame()
 void EncodeFrameQueue::ReleaseReadFrame()
 {
     InputFrame released = {};
-    ::AcquireSRWLockExclusive(&m_lock);
-
-    if (m_hasHeldFrame)
     {
-        released = m_heldItem.inputFrame;
-        m_heldItem = {};
-        m_hasHeldFrame = false;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_hasHeldFrame)
+        {
+            released = m_heldItem.inputFrame;
+            m_heldItem = {};
+            m_hasHeldFrame = false;
+        }
     }
 
-    ::ReleaseSRWLockExclusive(&m_lock);
     ReleaseInputFrame(released);
 }
 
 bool EncodeFrameQueue::IsRunning() const
 {
-    ::AcquireSRWLockShared(&m_lock);
-    const bool running = m_running;
-    ::ReleaseSRWLockShared(&m_lock);
-
-    return running;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_running;
 }
 
 void EncodeFrameQueue::ReleaseInputFrame(const InputFrame& frame)
 {
-    // 등록과 큐 수명 변경은 모든 호출이 끝난 뒤에만 허용한다.
+    // 콜백은 세션 동안 고정되며 모든 호출은 큐 락 밖에서 수행한다.
     if (frame.inputToken != 0 && m_releaseCallback)
-    {
         m_releaseCallback(frame, m_releaseCallbackUserData);
-    }
 }

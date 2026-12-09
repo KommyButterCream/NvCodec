@@ -26,15 +26,14 @@ struct NvEncPacket
 };
 
 // 엔코더가 앱에 통지하는 오류 종류.
-// OutputReadFailed 는 프레임 1장 유실로 파이프라인은 계속 살아있고,
-// 나머지는 파이프라인이 정지(faulted)했음을 의미한다.
+// None 이외의 오류는 Faulted로 전환한다. 복구는 종료 후 재초기화한다.
 enum class NvEncErrorCode : std::uint32_t
 {
 	None = 0,
-	OutputReadFailed,   // 인코딩은 끝났지만 비트스트림 회수 실패 (프레임 유실, 복구됨)
+	OutputReadFailed,   // 비트스트림 회수 실패
 	OutputTimeout,      // completion event 미신호. NVENC 가 슬롯을 잡고 있어 복구 불가
 	OutputUnmapFailed,  // Input Resource Unmap 실패. 매핑이 누적되므로 복구 불가
 	SlotRingCorrupted,  // pending 프레임 링 상태 불일치
-	EncoderFaulted,     // 유실이 연속 누적되어 세션을 포기
+	EncoderFaulted,     // 제출·대기·종료 등 파이프라인 오류
 	SharedInputFailed,  // 공유 입력 접근 또는 동기화 실패
 };

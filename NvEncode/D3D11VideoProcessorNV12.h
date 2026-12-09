@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <cstdint> // for std::int32_t, std::uint32_t
 #include <memory> // for std::unique_ptr
@@ -30,22 +30,22 @@ public:
 	// 주의: 호출자가 contextGate 를 이미 획득한 상태로 호출해야 한다.
 	// (게이트는 재귀 획득이 불가능하므로 여기서 다시 잡지 않는다.)
 	// 전달받은 게이트는 Convert 등 이후 호출에서 사용한다.
-	bool Initialize(
+	HRESULT Initialize(
 		ID3D11Device* device,
 		ID3D11DeviceContext* context,
 		std::int32_t width,
 		std::int32_t height,
 		ID3D11ImmediateContextGate* contextGate);
 
-	bool SetInputTextures(
+	HRESULT SetInputTextures(
 		ID3D11Texture2D** textures,
 		std::uint32_t bufferCount);
 
-	bool SetOutputTextures(
+	HRESULT SetOutputTextures(
 		ID3D11Texture2D** textures,
 		std::uint32_t bufferCount);
 
-	bool Convert(std::uint32_t slot);
+	HRESULT Convert(std::uint32_t slot);
 	void Destroy();
 
 private:

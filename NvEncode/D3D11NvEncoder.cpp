@@ -115,3 +115,8 @@ NvEncErrorCode D3D11NvEncoder::GetLastError() const noexcept
 {
     return m_impl->GetLastError();
 }
+
+NvEncErrorInfo D3D11NvEncoder::GetLastErrorInfo() const
+{
+	return m_impl->GetLastErrorInfo();
+}

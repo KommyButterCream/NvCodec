@@ -1,4 +1,4 @@
-#include "pch.h"
+﻿#include "pch.h"
 
 #include <cstdint> // for std::int32_t, std::uint32_t
 #include "D3D11VideoProcessorNV12.h"
@@ -14,7 +14,7 @@ D3D11VideoProcessorNV12::~D3D11VideoProcessorNV12()
 	Destroy();
 }
 
-bool D3D11VideoProcessorNV12::Initialize(
+HRESULT D3D11VideoProcessorNV12::Initialize(
 	ID3D11Device* device,
 	ID3D11DeviceContext* context,
 	std::int32_t width,
@@ -23,8 +23,8 @@ bool D3D11VideoProcessorNV12::Initialize(
 {
 	// D3D11Texture BGRA 를 NV12 로 변환하는 D3D11VideoProcessor 를 초기화 한다.
 
-	if (!device || !context)
-		return false;
+	if (!device || !context || width <= 0 || height <= 0)
+		return E_INVALIDARG;
 
 	Destroy();
 
@@ -41,7 +41,7 @@ bool D3D11VideoProcessorNV12::Initialize(
 	if (FAILED(hr))
 	{
 		Destroy();
-		return false;
+		return hr;
 	}
 
 	// D3D11 Video Context 획득
@@ -49,7 +49,7 @@ bool D3D11VideoProcessorNV12::Initialize(
 	if (FAILED(hr))
 	{
 		Destroy();
-		return false;
+		return hr;
 	}
 
 	// 변환을 위한 Processor Context Desc 를 설정
@@ -68,7 +68,7 @@ bool D3D11VideoProcessorNV12::Initialize(
 	if (FAILED(hr))
 	{
 		Destroy();
-		return false;
+		return hr;
 	}
 
 	// Video Processor 생성
@@ -76,7 +76,7 @@ bool D3D11VideoProcessorNV12::Initialize(
 	if (FAILED(hr))
 	{
 		Destroy();
-		return false;
+		return hr;
 	}
 
 	// 색공간 설정
@@ -98,20 +98,23 @@ bool D3D11VideoProcessorNV12::Initialize(
 	m_videoContext->VideoProcessorSetStreamDestRect(m_processor.Get(), 0, TRUE, &rect);
 	m_videoContext->VideoProcessorSetOutputTargetRect(m_processor.Get(), TRUE, &rect);
 
-	return true;
+	return S_OK;
 }
 
-bool D3D11VideoProcessorNV12::SetInputTextures(ID3D11Texture2D** textures, std::uint32_t bufferCount)
+HRESULT D3D11VideoProcessorNV12::SetInputTextures(ID3D11Texture2D** textures, std::uint32_t bufferCount)
 {
 	// B8G8R8A8 타입의 D3D11Texture 를 받아서 VideoProcessor 의 Input 으로 설정한다.
 	// BGRA->NV12 변환 전에 사용할 버퍼를 미리 설정 후 재사용 한다.
+
+	if (!m_videoDevice || !m_enum)
+		return E_UNEXPECTED;
 
 	ReleaseInputViews();
 
 	if (!textures || bufferCount == 0)
 	{
 		UpdateBufferCount();
-		return false;
+		return E_INVALIDARG;
 	}
 
 	// D3D11Texture 버퍼에 대응하는 InputView 생성
@@ -135,26 +138,29 @@ bool D3D11VideoProcessorNV12::SetInputTextures(ID3D11Texture2D** textures, std::
 		{
 			ReleaseInputViews();
 			UpdateBufferCount();
-			return false;
+			return hr;
 		}
 	}
 
 	UpdateBufferCount();
 
-	return true;
+	return S_OK;
 }
 
-bool D3D11VideoProcessorNV12::SetOutputTextures(ID3D11Texture2D** textures, std::uint32_t bufferCount)
+HRESULT D3D11VideoProcessorNV12::SetOutputTextures(ID3D11Texture2D** textures, std::uint32_t bufferCount)
 {
 	// NV12 타입의 D3D11Texture 를 받아서 VideoProcessor 의 Output 으로 설정한다.
 	// BGRA->NV12 변환 전에 사용할 버퍼를 미리 설정 후 재사용 한다.
+
+	if (!m_videoDevice || !m_enum)
+		return E_UNEXPECTED;
 
 	ReleaseOutputViews();
 
 	if (!textures || bufferCount == 0)
 	{
 		UpdateBufferCount();
-		return false;
+		return E_INVALIDARG;
 	}
 
 	// D3D11Texture 버퍼에 대응하는 OutputView 생성
@@ -177,31 +183,31 @@ bool D3D11VideoProcessorNV12::SetOutputTextures(ID3D11Texture2D** textures, std:
 		{
 			ReleaseOutputViews();
 			UpdateBufferCount();
-			return false;
+			return hr;
 		}
 	}
 
 	UpdateBufferCount();
 
-	return true;
+	return S_OK;
 }
 
-bool D3D11VideoProcessorNV12::Convert(std::uint32_t slot)
+HRESULT D3D11VideoProcessorNV12::Convert(std::uint32_t slot)
 {
 	// BGRA -> NV12 변환 수행
 	// 사용자로 부터 입력받은 Index 의 Input View 를 Output View 에 변환 한다.
 
 	if (!m_videoContext || !m_processor || !m_inputViews || !m_outputViews)
-		return false;
+		return E_UNEXPECTED;
 
 	const std::uint32_t availableBufferCount =
 		(m_inputViewCount < m_outputViewCount) ? m_inputViewCount : m_outputViewCount;
 
 	if (availableBufferCount == 0 || slot >= availableBufferCount)
-		return false;
+		return E_INVALIDARG;
 
 	if (!m_inputViews[slot] || !m_outputViews[slot])
-		return false;
+		return E_UNEXPECTED;
 
 	D3D11_VIDEO_PROCESSOR_STREAM stream = {};
 	stream.Enable = TRUE;
@@ -219,7 +225,7 @@ bool D3D11VideoProcessorNV12::Convert(std::uint32_t slot)
 		);
 	}
 
-	return SUCCEEDED(hr);
+	return hr;
 }
 
 void D3D11VideoProcessorNV12::Destroy()

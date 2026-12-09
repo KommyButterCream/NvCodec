@@ -95,6 +95,7 @@ public:
 	std::uint32_t GetPendingFrameCount() const;
 	bool IsFaulted() const noexcept;
 	NvEncErrorCode GetLastError() const noexcept;
+	NvEncErrorInfo GetLastErrorInfo() const;
 
 private:
 	void UnregisterSharedInputPool();
@@ -194,6 +195,21 @@ private:
 	NV_ENC_BUFFER_FORMAT GetPixelFormat() const;
 	DXGI_FORMAT GetD3D11Format(NV_ENC_BUFFER_FORMAT bufferFormat) const;
 
+
+private:
+	void ClearError();
+	void RecordError(const NvEncErrorInfo& error);
+
+	bool CheckHResult(
+		HRESULT result,
+		const char* operation,
+		NvEncErrorCode code = NvEncErrorCode::EncoderFaulted);
+
+	bool CheckNvEncodeApi(
+		NVENCSTATUS result,
+		const char* operation,
+		NvEncErrorCode code = NvEncErrorCode::EncoderFaulted);
+
 private:
 	// 초기화 시점에 정해지고 이후 바뀌지 않는 것들
 	Microsoft::WRL::ComPtr<ID3D11Device> m_D3D11Device;
@@ -259,6 +275,8 @@ private:
 	std::atomic<bool> m_acceptingFrames{ false };
 	std::atomic<NvEncErrorCode> m_lastError{ NvEncErrorCode::None };
 	std::atomic<bool> m_completionStopping{ false };
+	NvEncErrorInfo m_lastErrorInfo = {};
+	std::atomic<bool> m_faulted{ false };
 
 	// 호스트 수명 주기 호출은 직렬화하며, 입력 제출은 Stop 전에 모두 종료한다.
 	bool m_inputSessionStarted = false;

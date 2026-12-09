@@ -6,7 +6,6 @@
 #include "D3D11NvEncoder_Impl.h"
 #include "EncodeFrameQueue.h"
 
-#include <stdio.h> // for printf_s
 
 EncodeThread::EncodeThread()
 	: Core::Concurrency::ThreadBase(L"EncodeThread")
@@ -49,20 +48,6 @@ void EncodeThread::Shutdown()
 	// 스레드 종료
 	Stop();
 
-	if (m_encoder)
-	{
-		// 아직 pending 인 프레임이 남아 있으면 그 패킷은 앱에 도달하지 못한다.
-		// 콜백을 여기서 떼지는 않는다 — 그건 앱이 엔코더에 등록한 것이고
-		// 이 스레드가 관여할 소유물이 아니다.
-		if (!m_encoder->WaitForPendingFrames(20'000U))
-		{
-			printf_s("[NVENC WARNING] Shutting down with %u frames still pending."
-				" (faulted=%d) Their packets are dropped.\n",
-				m_encoder->GetPendingFrameCount(),
-				m_encoder->IsFaulted() ? 1 : 0);
-		}
-	}
-
 	m_inputQueue = nullptr;
 	m_encoder = nullptr;
 }
@@ -78,8 +63,7 @@ void EncodeThread::Run()
 			// 그렇지 않다면 HELD 프레임이 남아있다는 뜻이고, 이는 프로그래밍 오류다.
 			if (m_inputQueue->IsRunning())
 			{
-				printf_s("[NVENC ERROR] Encode thread stopping: the queue still holds a frame."
-					" ReleaseReadFrame was not called.\n");
+				m_encoder->EnterFaultedState(NvEncErrorCode::EncoderFaulted);
 			}
 			break;
 		}
@@ -117,6 +101,7 @@ void EncodeThread::Run()
 
 		if (!m_encoder->SubmitFrame(frameId))
 		{
+			if (m_encoder->IsFaulted()) break;
 			continue;
 		}
 	}

@@ -1,4 +1,4 @@
-#include "pch.h"
+﻿#include "pch.h"
 
 #include <cstdint> // for std::uint32_t
 #include "D3D11NvEncoder.h"
@@ -50,7 +50,7 @@ bool D3D11NvEncoder::RegisterSharedInputPool(const HANDLE* sharedHandles, std::u
 
 bool D3D11NvEncoder::StartEncodeThread()
 {
-	return m_impl ? m_impl->StartEncodeThread() : false;
+	return m_impl->StartEncodeThread();
 }
 
 void D3D11NvEncoder::StopEncodeThread()
@@ -60,15 +60,7 @@ void D3D11NvEncoder::StopEncodeThread()
 
 bool D3D11NvEncoder::EnqueueFrame(const NvEncInputFrame& frame)
 {
-	return m_impl ? m_impl->EnqueueFrame(frame) : false;
-}
-
-void D3D11NvEncoder::SetFrameReleaseCallback(NvEncFrameReleaseCallback callback, void* userData)
-{
-	if (m_impl)
-	{
-		m_impl->SetFrameReleaseCallback(callback, userData);
-	}
+	return m_impl->EnqueueFrame(frame);
 }
 
 // =============================================================================
@@ -85,7 +77,12 @@ void D3D11NvEncoder::SetErrorCallback(ErrorCallback callback, void* userData)
 	m_impl->SetErrorCallback(callback, userData);
 }
 
-void D3D11NvEncoder::RequestKeyFrame()
+void D3D11NvEncoder::SetFrameReleaseCallback(NvEncFrameReleaseCallback callback, void* userData)
+{
+	m_impl->SetFrameReleaseCallback(callback, userData);
+}
+
+void D3D11NvEncoder::RequestKeyFrame() noexcept
 {
 	m_impl->RequestKeyFrame();
 }
@@ -99,7 +96,7 @@ bool D3D11NvEncoder::WaitForPendingFrames(std::uint32_t timeoutMilliseconds) con
 // 상태 / 설정 조회
 // =============================================================================
 
-void D3D11NvEncoder::GetConfig(NvEncConfig& config) const
+void D3D11NvEncoder::GetConfig(NvEncConfig& config) const noexcept
 {
 	m_impl->GetConfig(config);
 }
@@ -109,7 +106,12 @@ std::uint32_t D3D11NvEncoder::GetPendingFrameCount() const
 	return m_impl->GetPendingFrameCount();
 }
 
-bool D3D11NvEncoder::IsFaulted() const
+bool D3D11NvEncoder::IsFaulted() const noexcept
 {
 	return m_impl->IsFaulted();
+}
+
+NvEncErrorCode D3D11NvEncoder::GetLastError() const noexcept
+{
+    return m_impl->GetLastError();
 }

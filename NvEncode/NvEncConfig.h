@@ -2,7 +2,6 @@
 
 #include <cstdint> // for std::uint32_t
 
-
 // 저지연 H.264 High / CBR 설정이다. 변경하려면 종료 후 재초기화한다.
 struct NvEncConfig
 {

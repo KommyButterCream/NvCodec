@@ -1,4 +1,4 @@
-#include "pch.h"
+﻿#include "pch.h"
 
 #include <cstdint> // for std::uint32_t, std::uint64_t
 #include "EncodeThread.h"
@@ -20,7 +20,9 @@ EncodeThread::~EncodeThread()
 bool EncodeThread::Initialize(EncodeFrameQueue* queue, D3D11NvEncoder_Impl* encoder)
 {
 	if (!queue || !encoder)
+	{
 		return false;
+	}
 
 	Shutdown();
 
@@ -101,7 +103,10 @@ void EncodeThread::Run()
 
 		if (!m_encoder->SubmitFrame(frameId))
 		{
-			if (m_encoder->IsFaulted()) break;
+			if (m_encoder->IsFaulted())
+			{
+				break;
+			}
 			continue;
 		}
 	}

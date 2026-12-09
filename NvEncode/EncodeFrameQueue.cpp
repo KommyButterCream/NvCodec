@@ -1,4 +1,4 @@
-#include "pch.h"
+﻿#include "pch.h"
 #include "EncodeFrameQueue.h"
 #include <mutex> // for std::lock_guard, std::unique_lock, std::mutex
 
@@ -10,8 +10,10 @@ EncodeFrameQueue::~EncodeFrameQueue()
 
 bool EncodeFrameQueue::Initialize(ReleaseFrameCallback callback, void* userData)
 {
-    if (!callback) 
+    if (!callback)
+    {
         return false;
+    }
 
     // 초기화·소멸 시에는 생산자와 워커가 이미 정지해야 한다.
     Shutdown();
@@ -49,17 +51,23 @@ void EncodeFrameQueue::Shutdown()
 bool EncodeFrameQueue::EnqueueFrame(const InputFrame& frame)
 {
     if (frame.sourceSlotId < 0 || frame.inputToken == 0)
+    {
         return false;
+    }
 
     InputFrame released = {};
     {
         std::lock_guard<std::mutex> lock(m_mutex);
 
         if (!m_running)
+        {
             return false;
+        }
 
         if (m_hasPendingFrame)
+        {
             released = m_pendingItem.inputFrame;
+        }
 
         m_pendingItem.inputFrame = frame;
         m_hasPendingFrame = true;
@@ -76,7 +84,9 @@ EncodeFrameQueue::EncodeFrameItem* EncodeFrameQueue::AcquireReadFrame()
     std::unique_lock<std::mutex> lock(m_mutex);
 
     if (m_hasHeldFrame)
+    {
         return nullptr;
+    }
 
     m_cv.wait(
         lock, 
@@ -85,8 +95,10 @@ EncodeFrameQueue::EncodeFrameItem* EncodeFrameQueue::AcquireReadFrame()
             return !m_running || m_hasPendingFrame; 
         });
 
-    if (!m_running) 
+    if (!m_running)
+    {
         return nullptr;
+    }
 
     m_heldItem = m_pendingItem;
     m_pendingItem = {};
@@ -122,5 +134,7 @@ void EncodeFrameQueue::ReleaseInputFrame(const InputFrame& frame)
 {
     // 콜백은 세션 동안 고정되며 모든 호출은 큐 락 밖에서 수행한다.
     if (frame.inputToken != 0 && m_releaseCallback)
+    {
         m_releaseCallback(frame, m_releaseCallbackUserData);
+    }
 }

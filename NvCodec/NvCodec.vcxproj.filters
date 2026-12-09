@@ -32,9 +32,6 @@
     <ClCompile Include="..\NvDecode\DecodeThread.cpp">
       <Filter>NvDecode</Filter>
     </ClCompile>
-    <ClCompile Include="..\NvDecode\DecodeThread_Impl.cpp">
-      <Filter>NvDecode</Filter>
-    </ClCompile>
     <ClCompile Include="..\NvDecode\D3D11NvDecoder_Impl.cpp">
       <Filter>NvDecode</Filter>
     </ClCompile>
@@ -48,9 +45,6 @@
       <Filter>NvEncode</Filter>
     </ClCompile>
     <ClCompile Include="..\NvEncode\EncodeThread.cpp">
-      <Filter>NvEncode</Filter>
-    </ClCompile>
-    <ClCompile Include="..\NvEncode\EncodeThread_Impl.cpp">
       <Filter>NvEncode</Filter>
     </ClCompile>
     <ClCompile Include="pch.cpp">
@@ -76,9 +70,6 @@
     <ClInclude Include="..\NvDecode\DecodeThread.h">
       <Filter>NvDecode</Filter>
     </ClInclude>
-    <ClInclude Include="..\NvDecode\DecodeThread_Impl.h">
-      <Filter>NvDecode</Filter>
-    </ClInclude>
     <ClInclude Include="..\NvDecode\D3D11NvDecoder_Impl.h">
       <Filter>NvDecode</Filter>
     </ClInclude>
@@ -94,14 +85,14 @@
     <ClInclude Include="..\NvEncode\EncodeThread.h">
       <Filter>NvEncode</Filter>
     </ClInclude>
-    <ClInclude Include="..\NvEncode\EncodeThread_Impl.h">
-      <Filter>NvEncode</Filter>
-    </ClInclude>
     <ClInclude Include="..\NvDecode\ColorSpaceCuda.cuh">
       <Filter>NvDecode</Filter>
     </ClInclude>
     <ClInclude Include="pch.h">
       <Filter>헤더 파일</Filter>
+    </ClInclude>
+    <ClInclude Include="..\NvEncode\NvEncConfig.h">
+      <Filter>NvEncode</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>

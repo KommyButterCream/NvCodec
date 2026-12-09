@@ -2,8 +2,6 @@
 #include "D3D11VideoProcessorNV12.h"
 #include "../../D3D11EngineInterface/ID3D11ImmediateContextGate.h"
 
-#include <stdio.h> // for printf_s, fopen_s, fwrite
-
 D3D11VideoProcessorNV12::D3D11VideoProcessorNV12()
 {
 }
@@ -287,104 +285,4 @@ void D3D11VideoProcessorNV12::UpdateBufferCount()
 	}
 
 	m_bufferCount = (m_inputViewCount < m_outputViewCount) ? m_inputViewCount : m_outputViewCount;
-}
-
-void D3D11VideoProcessorNV12::SaveNV12ToFile(ID3D11Texture2D* NV12Texture, const char* fileName)
-{
-	// BGRA -> NV12 변환 이 잘 되었는지 스테이징 버퍼로 복사하여 파일로 Write 한다.
-
-	D3D11_TEXTURE2D_DESC desc = {};
-	NV12Texture->GetDesc(&desc);
-
-	// Staging 텍스처 생성
-	D3D11_TEXTURE2D_DESC stagingDesc = desc;
-	stagingDesc.Usage = D3D11_USAGE_STAGING;
-	stagingDesc.BindFlags = 0;
-	stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-	stagingDesc.MiscFlags = 0;
-
-	ID3D11Texture2D* stagingTexture = nullptr;
-	HRESULT hr = m_D3D11Device->CreateTexture2D(&stagingDesc, nullptr, &stagingTexture);
-
-	if (FAILED(hr))
-		return;
-
-	{
-		D3D11ImmediateContextGuard contextGuard(m_contextGate);
-		m_D3D11Context->CopyResource(stagingTexture, NV12Texture);
-	}
-
-	D3D11_MAPPED_SUBRESOURCE mapped = {};
-	HRESULT mapHr = E_FAIL;
-	{
-		D3D11ImmediateContextGuard contextGuard(m_contextGate);
-		mapHr = m_D3D11Context->Map(stagingTexture, 0, D3D11_MAP_READ, 0, &mapped);
-	}
-	if (SUCCEEDED(mapHr))
-	{
-		// 실제 시스템의 Pitch 출력 (여기서 2048 등이 찍힐 겁니다)
-		printf("[Debug] Width: %u, Height: %u, Actual Pitch: %u\n", desc.Width, desc.Height, mapped.RowPitch);
-
-		FILE* fp = nullptr;
-		fopen_s(&fp, fileName, "wb");
-		if (fp)
-		{
-			size_t fileSize = 0;
-			uint8_t* pSrc = (uint8_t*)mapped.pData;
-
-			// 1. Y Plane 저장
-			for (uint32_t i = 0; i < desc.Height; i++)
-			{
-				fwrite(pSrc + (i * mapped.RowPitch), 1, desc.Width, fp);
-			}
-			fileSize += (desc.Width * desc.Height);
-
-			// 2. UV Plane 시작 지점
-			uint8_t* pUVStart = pSrc + (desc.Height * mapped.RowPitch);
-
-			// 3. UV Plane 저장
-			for (uint32_t i = 0; i < desc.Height / 2; i++)
-			{
-				fwrite(pUVStart + (i * mapped.RowPitch), 1, desc.Width, fp);
-			}
-
-			fileSize += (desc.Width * (desc.Height / 2));
-
-			fclose(fp);
-			printf_s("[Success] File saved. Expected size: %lld bytes.\n", fileSize);
-		}
-		{
-			D3D11ImmediateContextGuard contextGuard(m_contextGate);
-			m_D3D11Context->Unmap(stagingTexture, 0);
-		}
-	}
-
-	SafeRelease(stagingTexture);
-}
-
-void D3D11VideoProcessorNV12::SaveNV12ToFile(uint32_t slot, const char* fileName)
-{
-	// BGRA -> NV12 변환 이 잘 되었는지 스테이징 버퍼로 복사하여 파일로 Write 한다.
-
-	if (!m_outputViews)
-		return;
-
-	if (m_outputViewCount <= slot)
-		return;
-
-	ID3D11VideoProcessorOutputView* outputView = m_outputViews[slot];
-
-	if (!outputView)
-		return;
-
-	ID3D11Resource* resource = nullptr;
-	outputView->GetResource(&resource);
-	if (!resource)
-		return;
-
-	ID3D11Texture2D* outputTexture = static_cast<ID3D11Texture2D*>(resource);
-
-	SaveNV12ToFile(outputTexture, fileName);
-
-	SafeRelease(resource);
 }

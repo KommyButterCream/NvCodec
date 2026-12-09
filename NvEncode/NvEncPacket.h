@@ -1,28 +1,18 @@
-﻿#pragma once
+#pragma once
 
-#include <stdint.h>
+#include <stdint.h> // for int64_t, uint8_t, uint16_t, uint32_t, uint64_t
 
-struct ID3D11Texture2D;
-
-// 인코더에 넣는 입력 프레임 한 장.
-//
-// 가리키는 방법이 두 가지다.
-//   texture      : 인코더와 같은 디바이스의 텍스처
-//   sourceSlotId : 생산자가 공유한 입력 풀의 슬롯 번호 (texture 는 nullptr)
-// 둘 중 하나는 반드시 채워야 한다.
-//
-// 이 핸들의 실제 자원은 앱 것이다. 인코더는 다 쓰거나 버린 시점에
-// SetFrameReleaseCallback 으로 등록한 콜백으로 돌려준다.
+// 등록된 공유 입력 풀의 슬롯을 가리킨다.
+// 큐 등록 성공 후에는 반납 콜백이 올 때까지 원본 사용권을 유지한다.
 struct NvEncInputFrame
 {
-	ID3D11Texture2D* texture = nullptr;
-	int64_t sourceSlotId = -1;
-	uint64_t frameId = 0ULL;
+	int64_t sourceSlotId = -1;	// 등록된 공유 텍스처의 위치
+	uint64_t frameId = 0ULL;	// 어느 캡처 프레임인지
+	uint64_t inputToken = 0;	// 사용권 토큰. 0은 무효이며, 반납 전에는 재사용하지 않는다.
 };
 
-// 인코더가 입력 프레임을 다 썼거나 버렸을 때 부른다.
-// 인코드 스레드 또는 유입 스레드에서 불리므로 블로킹 작업을 하면 안 된다.
-using NvEncFrameReleaseCallback = void (*)(NvEncInputFrame& frame, void* userData);
+// 여러 호출 스레드에서 동시에 호출될 수 있다. 예외·블로킹·엔코더 종료는 금지한다.
+using NvEncFrameReleaseCallback = void (*)(const NvEncInputFrame& frame, void* userData);
 
 struct NvEncPacket
 {
@@ -45,23 +35,4 @@ enum class NvEncErrorCode : uint32_t
 	OutputUnmapFailed,  // Input Resource Unmap 실패. 매핑이 누적되므로 복구 불가
 	SlotRingCorrupted,  // pending 프레임 링 상태 불일치
 	EncoderFaulted,     // 유실이 연속 누적되어 세션을 포기
-};
-
-// 진단 및 벤치마크용 누적 통계.
-struct NvEncStats
-{
-	uint64_t submittedFrames = 0;   // SubmitFrame 성공 횟수
-	uint64_t completedFrames = 0;   // 비트스트림까지 정상 회수된 횟수
-	uint64_t lostFrames = 0;        // 제출됐지만 결과를 못 받은 횟수
-	uint32_t pendingFrames = 0;     // NVENC 에 제출됐고 아직 회수하지 않은 프레임 수
-	bool faulted = false;           // 파이프라인 정지 여부
-
-	// 인코드 스레드를 쓸 때만 채워진다.
-	//
-	// droppedInputQueue 는 유입 시점, 나머지는 큐에서 꺼낸 뒤의 드롭이다.
-	uint64_t dequeuedFrames = 0;        // 유입 큐에서 인코드 스레드가 꺼낸 수
-	uint64_t droppedInputQueue = 0;     // 유입 큐가 최신 프레임으로 교체하며 버렸다
-	uint64_t droppedNoEncoderSlot = 0;  // 제출 시점에 빈 슬롯이 없었다
-	uint64_t droppedPrepareFailed = 0;  // NV12 변환/매핑 실패
-	uint64_t droppedSubmitFailed = 0;   // SubmitFrame 실패
 };

@@ -119,6 +119,7 @@
     <ClInclude Include="..\NvEncode\EncodeCompletionThread.h" />
     <ClInclude Include="..\NvEncode\EncodeFrameQueue.h" />
     <ClInclude Include="..\NvEncode\EncodeThread.h" />
+    <ClInclude Include="..\NvEncode\NvEncConfig.h" />
     <ClInclude Include="..\NvEncode\NvEncPacket.h" />
     <ClInclude Include="pch.h" />
   </ItemGroup>

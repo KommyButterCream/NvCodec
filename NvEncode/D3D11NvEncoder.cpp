@@ -1,4 +1,4 @@
-﻿#include "pch.h"
+#include "pch.h"
 #include "D3D11NvEncoder.h"
 
 #include <new> // for std::nothrow
@@ -42,37 +42,9 @@ bool D3D11NvEncoder::Initialize(
 	return m_impl->Initialize(device, config, contextGate);
 }
 
-bool D3D11NvEncoder::Initialize(
-	ID3D11Device* device,
-	uint32_t width,
-	uint32_t height,
-	uint32_t encodeSlotCount,
-	ID3D11ImmediateContextGate* contextGate,
-	bool enableAsyncPipeline)
-{
-	NvEncConfig config;
-	config.width = width;
-	config.height = height;
-	config.encodeSlotCount = encodeSlotCount;
-	config.enableAsyncPipeline = enableAsyncPipeline;
-
-	return Initialize(device, config, contextGate);
-}
-
 void D3D11NvEncoder::Destroy()
 {
 	m_impl->Destroy();
-}
-
-// =============================================================================
-// 재설정
-// =============================================================================
-
-NvEncReconfigureResult D3D11NvEncoder::Reconfigure(const NvEncConfig& config, bool forceIdr)
-{
-	return m_impl
-		? m_impl->Reconfigure(config, forceIdr)
-		: NvEncReconfigureResult::NotInitialized;
 }
 
 // =============================================================================
@@ -98,9 +70,9 @@ void D3D11NvEncoder::StopEncodeThread()
 	m_impl->StopEncodeThread();
 }
 
-bool D3D11NvEncoder::EnqueueFrame(const NvEncInputFrame& frame, bool forceKeyFrame)
+bool D3D11NvEncoder::EnqueueFrame(const NvEncInputFrame& frame)
 {
-	return m_impl ? m_impl->EnqueueFrame(frame, forceKeyFrame) : false;
+	return m_impl ? m_impl->EnqueueFrame(frame) : false;
 }
 
 void D3D11NvEncoder::SetFrameReleaseCallback(NvEncFrameReleaseCallback callback, void* userData)
@@ -125,57 +97,14 @@ void D3D11NvEncoder::SetErrorCallback(ErrorCallback callback, void* userData)
 	m_impl->SetErrorCallback(callback, userData);
 }
 
-void D3D11NvEncoder::SetKeyFrameRequestCallback(KeyFrameRequestCallback callback, void* userData)
-{
-	m_impl->SetKeyFrameRequestCallback(callback, userData);
-}
-
-// =============================================================================
-// 프레임 투입
-// =============================================================================
-
-bool D3D11NvEncoder::StageFrame(ID3D11Texture2D* bgraTexture)
-{
-	return m_impl->StageFrame(bgraTexture);
-}
-
-bool D3D11NvEncoder::StageFrameFromSharedSlot(uint32_t slot)
-{
-	return m_impl->StageFrameFromSharedSlot(slot);
-}
-
 void D3D11NvEncoder::RequestKeyFrame()
 {
 	m_impl->RequestKeyFrame();
 }
 
-bool D3D11NvEncoder::SubmitFrame(uint64_t frameId)
-{
-	return m_impl->SubmitFrame(frameId);
-}
-
-bool D3D11NvEncoder::EncodeSync(NvEncPacket& encodeResultPacket)
-{
-	return m_impl->EncodeSync(encodeResultPacket);
-}
-
 bool D3D11NvEncoder::WaitForPendingFrames(uint32_t timeoutMilliseconds) const
 {
 	return m_impl->WaitForPendingFrames(timeoutMilliseconds);
-}
-
-// =============================================================================
-// 통계 / 진단
-// =============================================================================
-
-void D3D11NvEncoder::GetStats(NvEncStats& stats) const
-{
-	m_impl->GetStats(stats);
-}
-
-void D3D11NvEncoder::DebugFailNextOutputs(uint32_t count)
-{
-	m_impl->DebugFailNextOutputs(count);
 }
 
 // =============================================================================
@@ -187,19 +116,9 @@ void D3D11NvEncoder::GetConfig(NvEncConfig& config) const
 	m_impl->GetConfig(config);
 }
 
-bool D3D11NvEncoder::CanSubmitFrame() const
-{
-	return m_impl->CanSubmitFrame();
-}
-
 uint32_t D3D11NvEncoder::GetPendingFrameCount() const
 {
 	return m_impl->GetPendingFrameCount();
-}
-
-bool D3D11NvEncoder::IsAsyncPipelineEnabled() const
-{
-	return m_impl->IsAsyncPipelineEnabled();
 }
 
 bool D3D11NvEncoder::IsFaulted() const

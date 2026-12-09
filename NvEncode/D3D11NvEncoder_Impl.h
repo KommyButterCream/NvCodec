@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -84,11 +84,6 @@ public:
 	void Destroy();
 
 	// =====================================================================
-	// 재설정
-	// =====================================================================
-	NvEncReconfigureResult Reconfigure(const NvEncConfig& config, bool forceIdr);
-
-	// =====================================================================
 	// 공유 입력 풀 (생산자 디바이스 연결)
 	// =====================================================================
 	bool RegisterSharedInputPool(const HANDLE* sharedHandles, uint32_t count);
@@ -105,31 +100,22 @@ public:
 	void StopEncodeThread();
 
 	// 유입. 인코드 스레드가 꺼내 간다.
-	bool EnqueueFrame(const NvEncInputFrame& frame, bool forceKeyFrame);
+	bool EnqueueFrame(const NvEncInputFrame& frame);
 
 	// =====================================================================
 	// 콜백 등록
 	// =====================================================================
 	void SetEncodedPacketCallback(EncodedPacketCallback callback, void* userData);
 	void SetErrorCallback(ErrorCallback callback, void* userData);
-	void SetKeyFrameRequestCallback(bool (*callback)(void*), void* userData);
 	void SetFrameReleaseCallback(NvEncFrameReleaseCallback callback, void* userData);
 
 	// =====================================================================
 	// 프레임 투입
 	// =====================================================================
-	bool StageFrame(ID3D11Texture2D* bgraTexture);
 	bool StageFrameFromSharedSlot(uint32_t slot);
 	void RequestKeyFrame();
 	bool SubmitFrame(uint64_t frameId);
-	bool EncodeSync(NvEncPacket& encodeResultPacket);
 	bool WaitForPendingFrames(uint32_t timeoutMilliseconds) const;
-
-	// =====================================================================
-	// 통계 / 진단
-	// =====================================================================
-	void GetStats(NvEncStats& stats) const;
-	void DebugFailNextOutputs(uint32_t count);
 
 	// =====================================================================
 	// 상태 / 설정 조회
@@ -137,7 +123,6 @@ public:
 	void GetConfig(NvEncConfig& config) const;
 	bool CanSubmitFrame() const;
 	uint32_t GetPendingFrameCount() const;
-	bool IsAsyncPipelineEnabled() const;
 	bool IsFaulted() const;
 
 private:
@@ -148,11 +133,9 @@ private:
 	// 게이트를 획득한 상태에서 호출된다. 내부에서 게이트를 다시 잡아서는 안 된다.
 	bool CreateEncoderResources();
 
-	// NvEncConfig 를 NVENC 구조체로 옮긴다. Initialize 와 Reconfigure 가 공유한다.
-	// [init] 필드까지 채우는 것은 Initialize 뿐이고, Reconfigure 는 rate control 만 갱신한다.
+	// 초기화 설정을 NVENC 구조체에 적용한다.
 	void ApplyInitOnlyConfig(const NvEncConfig& config);
 	void ApplyRateControlConfig(const NvEncConfig& config);
-	static bool InitOnlyFieldsDiffer(const NvEncConfig& a, const NvEncConfig& b);
 
 	bool InitializeEncoder();
 	void DestroyEncoder();
@@ -193,9 +176,9 @@ private:
 	bool CreateEncodeCompletionThread();
 	void DestroyEncodeCompletionThread();
 
-	bool CreateInputQueue(uint32_t depth);
+	bool CreateInputQueue();
 	void DestroyInputQueue();
-	static void QueueFrameReleaseCallback(NvEncInputFrame& frame, void* userData);
+	static void QueueFrameReleaseCallback(const NvEncInputFrame& frame, void* userData);
 
 	// --- 인코드 파이프라인 ---
 	bool MapInputResource(uint32_t slot);
@@ -207,8 +190,8 @@ private:
 	bool Flush();
 
 	// 가장 오래된 제출 프레임 하나를 끝낸다 — 완료 대기, 비트스트림 회수,
-	// 입력 리소스 unmap, 슬롯 반납까지. 완료 스레드와 동기 경로가 함께 쓴다.
-	NvEncCompletionResult ProcessEncodeCompletion(bool block, bool invokeCallback, NvEncPacket* outPacket = nullptr);
+	// 입력 리소스 unmap, 슬롯 반납까지. 완료 스레드가 호출한다.
+	NvEncCompletionResult ProcessEncodeCompletion(bool block);
 	void ClearPendingFrame(uint32_t slot);
 	void AbortPendingFrames();
 	void SignalAllSlotsFree();
@@ -228,9 +211,6 @@ private:
 	void EnterFaultedState(NvEncErrorCode errorCode);
 	void InvokeEncodedPacketCallback(const NvEncPacket& packet);
 	void InvokeErrorCallback(NvEncErrorCode errorCode);
-
-	// --- 진단 ---
-	bool ConsumeDebugOutputFailure();
 
 	// --- 조회 ---
 	uint32_t GetInputSlotIndex() const;
@@ -263,7 +243,6 @@ private:
 	uint32_t m_width = 0;
 	uint32_t m_height = 0;
 	uint32_t m_encodeSlotCount = 1;
-	bool m_asyncPipelineEnabled = true;
 
 	// =====================================================================
 	// 슬롯 리소스
@@ -298,11 +277,9 @@ private:
 	EncodeCompletionThread* m_encodeCompletionThread = nullptr;
 
 	// 큐 펌프. 앱이 StartEncodeThread 를 부를 때만 생성된다.
-	// 동기 인코딩(StageFrame + EncodeSync)에서는 nullptr 로 남는다.
 	EncodeThread* m_encodeThread = nullptr;
 
 	// 유입 큐. 소비자가 이 인코더 하나뿐이라 인코더가 소유한다.
-	// async 파이프라인일 때만 만들어진다.
 	EncodeFrameQueue* m_inputQueue = nullptr;
 
 	// =====================================================================
@@ -310,14 +287,11 @@ private:
 	// =====================================================================
 	alignas(64) uint64_t m_timestamp = 0;
 	uint32_t m_inputSequence = 0;
-	volatile LONG64 m_submittedFrameCount = 0;
 
 	// =====================================================================
 	// 완료 측 — 완료 스레드가 쓴다
 	// =====================================================================
 	alignas(64) uint32_t m_outputSequence = 0;
-	volatile LONG64 m_completedFrameCount = 0;
-	volatile LONG64 m_lostFrameCount = 0;
 
 	// =====================================================================
 	// 양쪽이 함께 갱신하는 동기 카운터
@@ -330,15 +304,11 @@ private:
 	alignas(64) volatile LONG m_forceKeyFrame = FALSE;
 	volatile LONG m_acceptingFrames = FALSE;
 	volatile LONG m_faulted = FALSE;
-	volatile LONG m_debugFailOutputCount = 0;
 
+	// 호스트 수명 주기 호출은 직렬화하며, 입력 제출은 Stop 전에 모두 종료한다.
+	bool m_inputSessionStarted = false;
 	NvEncFrameReleaseCallback m_frameReleaseCallback = nullptr;
 	void* m_frameReleaseUserData = nullptr;
-
-	// StartEncodeThread 이전에 SetKeyFrameRequestCallback 이 불릴 수 있다.
-	// 앱은 인코더를 만든 직후 콜백을 걸고, 워커는 그 뒤에 시작한다.
-	bool (*m_keyFrameRequestCallback)(void*) = nullptr;
-	void* m_keyFrameRequestUserData = nullptr;
 
 	// =====================================================================
 	// 콜백 / 설정
@@ -349,8 +319,7 @@ private:
 	void* m_errorCallbackUserData = nullptr;
 	SRWLOCK m_callbackLock = SRWLOCK_INIT;
 
-	// 앱이 준 설정 원본. Reconfigure 가 [init] 필드 변경을 감지하는 기준이 된다.
+	// 초기화 설정이다. 실행 중에는 변경하지 않는다.
 	NvEncConfig m_userConfig = {};
-	mutable SRWLOCK m_configLock = SRWLOCK_INIT;
 };
 

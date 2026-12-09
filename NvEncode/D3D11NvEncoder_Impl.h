@@ -47,6 +47,28 @@ struct NvEncPendingFrame
 	bool submitted = false;
 };
 
+// 한 번의 인코딩 제출에 사용하는 자원
+// NVENC 핸들과 이벤트는 세션이 살아 있을 때 Impl 에서 명시적 해제
+struct NvEncSlot
+{
+	Microsoft::WRL::ComPtr<ID3D11Texture2D> bgraTexture;
+	Microsoft::WRL::ComPtr<ID3D11Texture2D> nv12Texture;
+
+	NV_ENC_REGISTERED_PTR registeredResource = nullptr;
+	NV_ENC_INPUT_PTR mappedInput = nullptr;
+	NV_ENC_OUTPUT_PTR bitstream = nullptr;
+
+	HANDLE completionEvent = nullptr;
+	NvEncPendingFrame pending = {};
+};
+
+// 공유 텍스처를 인코딩 디바이스에서 연 결과
+struct NvEncSharedInput
+{
+	Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+	Microsoft::WRL::ComPtr<IDXGIKeyedMutex> mutex;
+};
+
 class D3D11NvEncoder_Impl
 {
 friend class EncodeCompletionThread;
@@ -118,16 +140,17 @@ private:
 	bool InitializeEncoder();
 	void DestroyEncoder();
 
+	bool CreateEncodeSlots();
+	void DestroyEncodeSlots();
+
 	bool CreateCompletionEvents();
 	void DestroyCompletionEvents();
 
-	bool CreateMappedInputBuffers();
 	void DestroyMappedInputBuffers();
 
 	bool CreateBitstreamBuffers();
 	void DestroyBitstreamBuffers();
 
-	bool CreateRegisteredResources();
 	void DestroyRegisteredResources();
 
 	bool CreateInputTextures();
@@ -135,12 +158,6 @@ private:
 
 	bool CreateBGRAToNV12Converter();
 	void DestroyBGRAToNV12Converter();
-
-	bool CreatePacketBuffers();
-	void DestroyPacketBuffers();
-
-	bool CreatePendingFrames();
-	void DestroyPendingFrames();
 
 	bool CreateEncodeCompletionThread();
 	void DestroyEncodeCompletionThread();
@@ -230,24 +247,14 @@ private:
 	// 슬롯 리소스
 	std::unique_ptr<D3D11VideoProcessorNV12> m_converter;
 
-	std::unique_ptr<NvEncPacketBuffer[]> m_packetBuffers;
-	std::unique_ptr<NvEncPendingFrame[]> m_pendingFrames;
+	std::unique_ptr<NvEncSlot[]> m_slots;
+	std::unique_ptr<NvEncSharedInput[]> m_sharedInputs;
 
-	std::unique_ptr<NV_ENC_REGISTERED_PTR[]> m_registeredResources;
-	std::unique_ptr<NV_ENC_INPUT_PTR[]> m_mappedInputBuffers;
-	std::unique_ptr<NV_ENC_OUTPUT_PTR[]> m_bitstreamBuffers;
+	NvEncPacketBuffer m_packetBuffer;
 
-	std::unique_ptr<Microsoft::WRL::ComPtr<ID3D11Texture2D>[]> m_bgraTextures;
-	std::unique_ptr<Microsoft::WRL::ComPtr<ID3D11Texture2D>[]> m_nv12Textures;
-
-	// 생산자 디바이스가 만든 공유 텍스처를 이 디바이스에서 연 결과.
-	// RegisterSharedInputPool 에서 한 번 채우고 Destroy 까지 그대로 둔다.
-	std::unique_ptr<Microsoft::WRL::ComPtr<ID3D11Texture2D>[]> m_sharedInputTextures;
-	std::unique_ptr<Microsoft::WRL::ComPtr<IDXGIKeyedMutex>[]> m_sharedInputMutexes;
 	std::uint32_t m_sharedInputCount = 0;
 
 	// 이벤트 / 스레드
-	std::unique_ptr<HANDLE[]> m_slotCompletionEvents;
 	HANDLE m_eosCompletionEvent = nullptr;
 
 	std::unique_ptr<EncodeCompletionThread> m_encodeCompletionThread;

@@ -981,26 +981,28 @@ bool D3D11NvEncoder_Impl::StartEncodeThread()
 
 void D3D11NvEncoder_Impl::StopEncodeThread()
 {
-    // 호스트는 이 호출 전에 외부 EnqueueFrame 호출을 모두 종료한다.
+	// 호스트는 새 제출을 차단하고 진행 중인 EnqueueFrame 호출을 끝낸다.
+	{
+		std::lock_guard<std::mutex> lock(m_pendingMutex);
+		m_acceptingFrames.store(false);
+	}
 
-	// 입력 차단
-    m_acceptingFrames.store(false);
+	// 슬롯을 기다리는 제출 워커를 깨운다.
+	m_pendingCv.notify_all();
 
-	// 대기 입력 반납
 	if (m_inputQueue)
 	{
+		// 입력을 기다리는 제출 워커를 깨우고 대기 입력을 반납한다.
 		m_inputQueue->Shutdown();
 	}
 
-	// 인코딩 스레드 종료
 	if (m_encodeThread)
 	{
 		m_encodeThread->Shutdown();
 		m_encodeThread.reset();
 	}
 
-	// 입력 워커가 끝나야 EOS 이후에 새 프레임이 제출되지 않는다.
-	// 오류 상태에서는 남은 출력 회수를 보장하지 않는다.
+	// 입력 제출이 끝난 뒤 정상 상태에서만 남은 출력을 회수한다.
 	if (m_encodeCompletionThread && !IsFaulted())
 	{
 		if (!Flush())
@@ -1009,7 +1011,6 @@ void D3D11NvEncoder_Impl::StopEncodeThread()
 		}
 	}
 
-	// 인코딩 완료 확인 스레드 종료
 	DestroyEncodeCompletionThread();
 }
 
@@ -1888,6 +1889,20 @@ bool D3D11NvEncoder_Impl::CanSubmitFrame() const
 {
     return m_encoderHandle && m_slots && m_acceptingFrames.load()
         && !IsFaulted() && GetPendingFrameCount() < m_encodeSlotCount;
+}
+
+bool D3D11NvEncoder_Impl::WaitForInputSlot()
+{
+	std::unique_lock<std::mutex> lock(m_pendingMutex);
+
+	m_pendingCv.wait(lock, [this]
+		{
+			return !m_acceptingFrames.load()
+				|| IsFaulted()
+				|| m_pendingFrameCount < m_encodeSlotCount;
+		});
+
+	return m_acceptingFrames.load() && !IsFaulted();
 }
 
 std::uint32_t D3D11NvEncoder_Impl::GetPendingFrameCount() const

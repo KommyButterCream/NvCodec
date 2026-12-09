@@ -5,6 +5,7 @@
 EncodeFrameQueue::~EncodeFrameQueue()
 {
     Shutdown();
+
     ReleaseReadFrame();
 }
 
@@ -31,16 +32,18 @@ bool EncodeFrameQueue::Initialize(ReleaseFrameCallback callback, void* userData)
 void EncodeFrameQueue::Shutdown()
 {
     InputFrame released = {};
+
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+
         m_running = false;
+
         if (m_hasPendingFrame)
         {
-            released = m_pendingItem.inputFrame;
-            m_pendingItem = {};
+            released = m_pendingFrame;
+            m_pendingFrame = {};
             m_hasPendingFrame = false;
         }
-        // 처리 항목은 해당 워커만 반납한다.
     }
 
     m_cv.notify_all();
@@ -66,20 +69,21 @@ bool EncodeFrameQueue::EnqueueFrame(const InputFrame& frame)
 
         if (m_hasPendingFrame)
         {
-            released = m_pendingItem.inputFrame;
+            released = m_pendingFrame;
         }
 
-        m_pendingItem.inputFrame = frame;
+        m_pendingFrame = frame;
         m_hasPendingFrame = true;
     }
 
     m_cv.notify_one();
+
     ReleaseInputFrame(released);
 
     return true;
 }
 
-EncodeFrameQueue::EncodeFrameItem* EncodeFrameQueue::AcquireReadFrame()
+EncodeFrameQueue::InputFrame* EncodeFrameQueue::AcquireReadFrame()
 {
     std::unique_lock<std::mutex> lock(m_mutex);
 
@@ -88,9 +92,7 @@ EncodeFrameQueue::EncodeFrameItem* EncodeFrameQueue::AcquireReadFrame()
         return nullptr;
     }
 
-    m_cv.wait(
-        lock, 
-        [this] 
+    m_cv.wait(lock, [this] 
         {
             return !m_running || m_hasPendingFrame; 
         });
@@ -100,23 +102,26 @@ EncodeFrameQueue::EncodeFrameItem* EncodeFrameQueue::AcquireReadFrame()
         return nullptr;
     }
 
-    m_heldItem = m_pendingItem;
-    m_pendingItem = {};
+    m_heldFrame = m_pendingFrame;
+    m_pendingFrame = {};
+
     m_hasPendingFrame = false;
     m_hasHeldFrame = true;
 
-    return &m_heldItem;
+    return &m_heldFrame;
 }
 
 void EncodeFrameQueue::ReleaseReadFrame()
 {
     InputFrame released = {};
+
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+
         if (m_hasHeldFrame)
         {
-            released = m_heldItem.inputFrame;
-            m_heldItem = {};
+            released = m_heldFrame;
+            m_heldFrame = {};
             m_hasHeldFrame = false;
         }
     }

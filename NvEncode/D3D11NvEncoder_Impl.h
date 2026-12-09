@@ -127,6 +127,8 @@ private:
 	bool IsInitialized() const noexcept;
 	bool CanSubmitFrame() const;
 
+	bool WaitForInputSlot();
+
 	// --- 초기화 / 리소스 생성 ---
 	bool LoadNvEncApi();
 	bool OpenEncodeSession();

@@ -11,6 +11,9 @@
 #include "D3D11NvDecoder.h"
 #include "NvDecConfig.h"
 
+#include <mutex> // for std::mutex
+#include <source_location> // for std::source_location
+
 struct ID3D11Texture2D;
 struct ID3D11Device;
 struct ID3D11DeviceContext;
@@ -96,6 +99,8 @@ public:
 
 
 	bool IsFaulted() const;
+	NvDecErrorCode GetLastError() const;
+	NvDecErrorInfo GetLastErrorInfo() const;
 
 private:
 	// --- 파서 콜백 (NVDEC) ---
@@ -126,13 +131,38 @@ private:
 	int32_t ReconfigureForVideoFormat(CUVIDEOFORMAT* videoFormat);
 
 	// --- 오류 / 콜백 통지 ---
-	void EnterFaultedState(NvDecErrorCode errorCode);
-	void InvokeErrorCallback(NvDecErrorCode errorCode);
+	// CUDA context의 push/pop을 이 Impl의 오류 기록에 연결한다.
+	class ScopedCudaContext;
 
+	void ClearError();
+	void RecordError(const NvDecErrorInfo& error);
+
+	bool CheckHResult(
+		HRESULT result,
+		const char* operation = nullptr,
+		NvDecErrorCode code = NvDecErrorCode::DecoderFaulted,
+		std::source_location location = std::source_location::current());
+
+	bool CheckCudaResult(
+		CUresult result,
+		const char* operation = nullptr,
+		NvDecErrorCode code = NvDecErrorCode::DecoderFaulted,
+		std::source_location location = std::source_location::current());
+
+	void EnterFaultedState(
+		NvDecErrorCode errorCode,
+		HRESULT detail = E_FAIL,
+		const char* operation = nullptr,
+		std::source_location location = std::source_location::current());
+
+	void InvokeFrameCallback(const Frame& frame);
+	void InvokeErrorCallback(NvDecErrorCode errorCode);
 	// --- 조회 ---
 	bool IsSlotReferenced(uint32_t slot) const;
 
 private:
+	friend class DecodeThread;
+
 	// 출력 슬롯. 하나의 슬롯 번호가 아래를 전부 색인한다.
 	// 엔코더의 슬롯 링과 같은 구조다.
 	static constexpr uint32_t kMaxOutputSlotCount = 32;
@@ -195,7 +225,6 @@ private:
 
 	ErrorCallback m_errorCallback = nullptr;
 	void* m_errorCallbackUserData = nullptr;
-	mutable SRWLOCK m_callbackLock = SRWLOCK_INIT;
 
 	// =====================================================================
 	// 생산 측 — 파싱 / 표시 경로가 쓴다
@@ -221,4 +250,12 @@ private:
 	// 출력 슬롯별 참조 수. AcquireFrame에서 1로 설정하고 RetainFrame/ReleaseFrame에서 증감한다.
 	// 참조 수가 0이 될 때까지 해당 슬롯에는 새 프레임을 쓸 수 없다.
 	alignas(64) volatile LONG m_slotReferenceCounts[kMaxOutputSlotCount] = {};
+
+	// 오류 상세를 읽고 쓰는 동안만 사용한다.
+	mutable std::mutex m_errorMutex;
+	NvDecErrorInfo m_lastErrorInfo = {};
+
+	// 호스트의 초기화·시작·종료·콜백 등록 호출은 직렬화한다.
+	// 시작 시도 또는 첫 Parse부터 Destroy까지 콜백 변경을 금지한다.
+	bool m_sessionStarted = false;
 };

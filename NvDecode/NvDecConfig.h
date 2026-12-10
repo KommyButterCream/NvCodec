@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <cstdint> // for std::int32_t, std::uint32_t
 
 // H.264 / 8비트 / YUV 4:2:0 / 프로그레시브 입력을 지원한다.
 // 색상 변환은 현재 인코더에 맞춘 BT.709 전체 범위 NV12를 전제로 한다.
@@ -18,6 +19,20 @@ enum class NvDecErrorCode : uint32_t
 	DisplayFailed,      // 디코딩 결과의 변환·복사·출력 처리 실패
 	ReconfigureFailed,  // 스트림 변경에 따른 재설정 실패
 	DecoderFaulted,     // 기타 복구 불가능한 내부 오류
+};
+
+// 최초 실패의 분류와 원본 오류를 보존
+// HRESULT 와 CUDA 결과 중 해당 오류에 사용하는 값만 설정
+struct NvDecErrorInfo
+{
+	NvDecErrorCode code = NvDecErrorCode::None;
+
+	std::int32_t nativeHResult = 0;
+	std::int32_t cudaResult = 0;
+
+	const char* operation = nullptr;
+	const char* sourceFile = nullptr;
+	std::uint32_t sourceLine = 0;
 };
 
 // 디코더에 넣는 비트스트림 한 덩어리.

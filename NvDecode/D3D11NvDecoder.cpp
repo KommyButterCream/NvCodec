@@ -132,3 +132,13 @@ bool D3D11NvDecoder::RetainFrame(const Frame& frame)
 {
 	return m_impl && m_impl->RetainFrame(frame);
 }
+
+NvDecErrorCode D3D11NvDecoder::GetLastError() const
+{
+	return m_impl->GetLastError();
+}
+
+NvDecErrorInfo D3D11NvDecoder::GetLastErrorInfo() const
+{
+	return m_impl->GetLastErrorInfo();
+}

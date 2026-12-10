@@ -4,7 +4,6 @@
 #include "D3D11NvDecoder_Impl.h"
 #include "DecodePacketQueue.h"
 
-#include <stdio.h> // for printf_s
 
 DecodeThread::DecodeThread()
 	: Core::Concurrency::ThreadBase(L"DecodeThread")
@@ -19,7 +18,9 @@ DecodeThread::~DecodeThread()
 bool DecodeThread::Initialize(DecodePacketQueue* queue, D3D11NvDecoder_Impl* decoder)
 {
 	if (!queue || !decoder)
+	{
 		return false;
+	}
 
 	Shutdown();
 
@@ -51,25 +52,6 @@ void DecodeThread::Shutdown()
 	m_decoder = nullptr;
 }
 
-void DecodeThread::SetFrameCallback(FrameCallback callback, void* userData)
-{
-	// 디코드 스레드가 읽는 값이므로 잠금이 필요하다.
-	::AcquireSRWLockExclusive(&m_callbackLock);
-	m_frameCallback = callback;
-	m_frameCallbackUserData = userData;
-	::ReleaseSRWLockExclusive(&m_callbackLock);
-}
-
-void DecodeThread::DispatchFrame(const D3D11NvDecoder::Frame& frame)
-{
-	::AcquireSRWLockShared(&m_callbackLock);
-	if (m_frameCallback)
-	{
-		m_frameCallback(frame, m_frameCallbackUserData);
-	}
-	::ReleaseSRWLockShared(&m_callbackLock);
-}
-
 void DecodeThread::Run()
 {
 	while (!IsStopRequested() && !m_decoder->IsFaulted())
@@ -82,8 +64,7 @@ void DecodeThread::Run()
 			// 그렇지 않다면 HELD 패킷이 남아있다는 뜻이고, 이는 프로그래밍 오류다.
 			if (m_inputQueue->IsRunning())
 			{
-				printf_s("[NVDEC ERROR] Decode thread stopping: the queue still holds a frame."
-					" ReleaseReadPacket was not called.\n");
+				m_decoder->EnterFaultedState(NvDecErrorCode::DecoderFaulted, E_UNEXPECTED, "DecodeThread: held packet");
 			}
 			break;
 		}
@@ -102,7 +83,7 @@ void DecodeThread::Run()
 				// 사용 후 ReleaseFrame으로 반납한다.
 				while (D3D11NvDecoder::Frame* frame = m_decoder->AcquireFrame())
 				{
-					DispatchFrame(*frame);
+					m_decoder->InvokeFrameCallback(*frame);
 					m_decoder->ReleaseFrame(frame);
 				}
 			}

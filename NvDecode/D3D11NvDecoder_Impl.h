@@ -23,8 +23,6 @@ class D3D11NvDecoder_Impl
 public:
 	struct VideoFormatDesc
 	{
-		bool isInitialized = false;
-
 		cudaVideoCodec codec = cudaVideoCodec::cudaVideoCodec_H264;
 		cudaVideoChromaFormat chromaFormat = cudaVideoChromaFormat::cudaVideoChromaFormat_420;
 		cudaVideoSurfaceFormat outputFormat = cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12;
@@ -41,21 +39,7 @@ public:
 
 		uint32_t lumaWidth = 0;
 		uint32_t lumaHeight = 0;
-		uint32_t chromaHeight = 0;
-
-
 		uint32_t decodeSurfaceCount = 0;
-	};
-
-	// OnVideoSequence 가 파서에 돌려주는 값.
-	// NVDEC 규약이라 의미를 이름으로 남긴다.
-	//   0            : 실패. 파싱을 중단한다
-	//   1            : 성공. 기존 decode surface 수를 그대로 쓴다
-	//   2 이상       : 성공. 이 수만큼 decode surface 를 쓴다
-	enum class SequenceResult : int32_t
-	{
-		Failed = 0,
-		KeepSurfaceCount = 1,
 	};
 
 	using ErrorCallback = D3D11NvDecoder::ErrorCallback;
@@ -137,16 +121,13 @@ private:
 
 	void WaitForAllSlotGpuWork();
 
-	// --- 재설정 ---
-	// 반환값은 OnVideoSequence 가 파서에 그대로 돌려줄 값이다.
-	// SequenceResult::Failed 면 실패, 그 외에는 decode surface 수.
+	// 파서 규약에 따라 실패는 0, 기존 서페이스 수 유지는 1,
+	// 새 서페이스 수를 지정할 때는 2 이상의 값을 반환한다.
 	int32_t ReconfigureForVideoFormat(CUVIDEOFORMAT* videoFormat);
 
 	// --- 오류 / 콜백 통지 ---
 	void EnterFaultedState(NvDecErrorCode errorCode);
 	void InvokeErrorCallback(NvDecErrorCode errorCode);
-	void RecordLostFrame(NvDecErrorCode errorCode);
-	void ResetLostFrameStreak();
 
 	// --- 조회 ---
 	bool IsSlotReferenced(uint32_t slot) const;
@@ -235,7 +216,6 @@ private:
 	// 읽기 위주 상태
 	// =====================================================================
 	alignas(64) volatile LONG m_faulted = FALSE;
-	volatile LONG m_consecutiveLostFrames = 0;
 	volatile LONG m_reconfiguring = FALSE;
 
 	// 출력 슬롯별 참조 수. AcquireFrame에서 1로 설정하고 RetainFrame/ReleaseFrame에서 증감한다.

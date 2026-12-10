@@ -72,7 +72,7 @@ void DecodeThread::DispatchFrame(const D3D11NvDecoder::Frame& frame)
 
 void DecodeThread::Run()
 {
-	while (!IsStopRequested())
+	while (!IsStopRequested() && !m_decoder->IsFaulted())
 	{
 		// 큐에서 패킷 하나 획득
 		DecodePacketQueue::DecodePacketItem* packetItem = m_inputQueue->AcquireReadPacket();

@@ -18,6 +18,7 @@ public:
 	DecodeThread(DecodeThread&&) = delete;
 	DecodeThread& operator=(DecodeThread&&) = delete;
 
+public:
 	[[nodiscard]] bool Initialize(DecodePacketQueue* queue, D3D11NvDecoder_Impl* decoder);
 	void Shutdown();
 
@@ -25,7 +26,6 @@ private:
 	void Run() override;
 
 private:
-	// Impl이 소유하며 워커 합류가 끝날 때까지 유효해야 한다.
 	DecodePacketQueue* m_inputQueue = nullptr;
 	D3D11NvDecoder_Impl* m_decoder = nullptr;
 };

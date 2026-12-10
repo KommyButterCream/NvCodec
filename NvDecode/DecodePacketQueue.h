@@ -6,7 +6,7 @@
 #include <memory>             // for std::unique_ptr
 #include <mutex>              // for std::mutex
 
-#include "NvDecConfig.h"
+#include "NvDecTypes.h"
 
 #ifndef D3D11_NVIDIA_DECODER_API
 #ifdef BUILD_D3D11_NVIDIA_CODEC_DLL

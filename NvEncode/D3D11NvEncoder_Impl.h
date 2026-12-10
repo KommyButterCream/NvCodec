@@ -84,6 +84,8 @@ private:
 	friend class EncodeCompletionThread;
 	friend class EncodeThread;
 
+	static constexpr std::uint32_t kMinEncodeBufferCount = 2U;
+	
 	struct PendingFrame
 	{
 		std::uint64_t frameId = 0;

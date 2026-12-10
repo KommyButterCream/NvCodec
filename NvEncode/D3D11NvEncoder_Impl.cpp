@@ -26,9 +26,6 @@
 
 namespace
 {
-	// 현재 인코더가 요구하는 최소 슬롯 수다. NVENC 하드웨어의 최소 요구량을 뜻하지 않는다.
-	constexpr std::uint32_t kMinEncodeBufferCount = 2U;
-
 	inline std::uint32_t WrapRingIndex(std::uint32_t sequence, std::uint32_t bufferCount) noexcept
 	{
 		return sequence & (bufferCount - 1);

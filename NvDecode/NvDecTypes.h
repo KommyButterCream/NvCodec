@@ -85,5 +85,4 @@ struct NvDecConfig
 
 	// NVDEC 파서가 관리할 디코드 서페이스 상한.
 	std::uint32_t maxDecodeSurfaces = 20;
-
 };

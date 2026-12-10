@@ -9,7 +9,7 @@
 #include <cstdint> // for std::uint8_t, std::uint32_t, std::uint64_t
 #include <memory> // for std::unique_ptr
 
-#include "NvDecConfig.h"
+#include "NvDecTypes.h"
 
 #ifndef D3D11_NVIDIA_DECODER_API
 #ifdef BUILD_D3D11_NVIDIA_CODEC_DLL
@@ -142,8 +142,13 @@ public:
 	// 직접 Parse와 내장 워커 방식은 혼용하지 않는다.
 	// 같은 스레드가 보유한 프레임은 다음 Parse 전에 반납한다.
 	// 재설정이 반납을 기다릴 수 있으므로 장기 보유 시 다른 스레드에서 반납해야 한다.
-	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool Parse(const std::uint8_t* data, std::uint32_t size, std::uint64_t timestamp = 0,
-		bool endOfPicture = true, bool endOfStream = false, bool discontinuity = false);
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool Parse(
+		const std::uint8_t* data,
+		std::uint32_t size,
+		std::uint64_t timestamp = 0,
+		bool endOfPicture = true, 
+		bool endOfStream = false, 
+		bool discontinuity = false);
 
 	// =====================================================================
 	// 프레임 수신

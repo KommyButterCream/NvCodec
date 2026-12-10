@@ -5,7 +5,9 @@
 #include "DecodePacketQueue.h"
 
 #include <cudaD3D11.h>
-#include <new> // for std::nothrow
+#include <new> // for std::bad_alloc
+#include <memory> // for std::make_unique
+#include <utility> // for std::move
 #include <cstdint> // for std::int32_t, std::uint32_t
 #include <cstddef> // for std::size_t
 #include <limits> // for std::numeric_limits
@@ -80,6 +82,8 @@ private:
 // 생성 / 소멸
 // =============================================================================
 
+D3D11NvDecoder_Impl::D3D11NvDecoder_Impl() = default;
+
 D3D11NvDecoder_Impl::~D3D11NvDecoder_Impl()
 {
 	Destroy();
@@ -142,14 +146,11 @@ bool D3D11NvDecoder_Impl::Initialize(
 		return CheckHResult(E_INVALIDARG, "Initialize: input queue allocation size");
 	}
 
+	// 기존 디바이스와 같은 포인터를 받아도 Destroy 동안 참조를 유지한다.
+	Microsoft::WRL::ComPtr<ID3D11Device> retainedDevice = device;
 	Destroy();
 	ClearError();
-
-	// 건네 받은 D3D11 Device, Context 포인터의 참조 횟수 증가
-	// Destroy 시점에 Release 호출 필요
-	m_D3D11Device = device;
-	m_D3D11Device->AddRef();
-	m_D3D11Device->GetImmediateContext(&m_D3D11Context);
+	m_D3D11Device = std::move(retainedDevice);
 	m_contextGate = contextGate;
 
 	m_userConfig = config;
@@ -196,23 +197,17 @@ bool D3D11NvDecoder_Impl::CreateCudaResources()
 		return false;
 	}
 
-	IDXGIDevice* dxgiDevice = nullptr;
-	IDXGIAdapter* adapter = nullptr;
-	// D3D11 리소스와 같은 GPU만 사용한다.
-	HRESULT hr = m_D3D11Device->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgiDevice));
-	if (!CheckHResult(hr, "QueryInterface: IDXGIDevice"))
+	Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
+	Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+	if (!CheckHResult(m_D3D11Device.As(&dxgiDevice), "QueryInterface: IDXGIDevice"))
 	{
 		return false;
 	}
-	hr = dxgiDevice->GetAdapter(&adapter);
-	dxgiDevice->Release();
-	if (!CheckHResult(hr, "GetAdapter"))
+	if (!CheckHResult(dxgiDevice->GetAdapter(adapter.GetAddressOf()), "GetAdapter"))
 	{
 		return false;
 	}
-	const CUresult matched = cuD3D11GetDevice(&m_cudaDevice, adapter);
-	adapter->Release();
-	if (!CheckCudaResult(matched, "cuD3D11GetDevice"))
+	if (!CheckCudaResult(cuD3D11GetDevice(&m_cudaDevice, adapter.Get()), "cuD3D11GetDevice"))
 	{
 		return false;
 	}
@@ -249,13 +244,13 @@ bool D3D11NvDecoder_Impl::CreateCudaResources()
 		// Cuda 명령어 사이에 Event 를 넣어서 정확한 시점에 이벤트 동기화를 수행
 		for (uint32_t slot = 0; slot < m_outputSlotCount; ++slot)
 		{
-			if (!CheckCudaResult(cuEventCreate(&m_decodeCompleteEvents[slot], CU_EVENT_DISABLE_TIMING)))
+			if (!CheckCudaResult(cuEventCreate(&m_outputSlots[slot].decodeCompleteEvent, CU_EVENT_DISABLE_TIMING)))
 			{
 				break;
 			}
 		}
 
-		if (!m_decodeCompleteEvents[m_outputSlotCount - 1])
+		if (!m_outputSlots[m_outputSlotCount - 1].decodeCompleteEvent)
 		{
 			break;
 		}
@@ -313,7 +308,7 @@ bool D3D11NvDecoder_Impl::CreateOutputSlots()
 	bool allSlotsReady = true;
 	for (uint32_t slot = 0; slot < m_outputSlotCount; ++slot)
 	{
-		if (!m_outputTextures[slot] || !m_cudaOutputResources[slot])
+		if (!m_outputSlots[slot].texture || !m_outputSlots[slot].cudaResource)
 		{
 			allSlotsReady = false;
 			break;
@@ -351,7 +346,7 @@ bool D3D11NvDecoder_Impl::CreateOutputSlots()
 			: 0;
 
 		// CreateTexture2D 는 디바이스 호출이라 스레드 세이프하다.
-		HRESULT hr = m_D3D11Device->CreateTexture2D(&desc, nullptr, &m_outputTextures[slot]);
+		HRESULT hr = m_D3D11Device->CreateTexture2D(&desc, nullptr, m_outputSlots[slot].texture.ReleaseAndGetAddressOf());
 		if (!CheckHResult(hr, "CreateTexture2D", NvDecErrorCode::DisplayFailed))
 		{
 			DestroyOutputSlots();
@@ -360,18 +355,16 @@ bool D3D11NvDecoder_Impl::CreateOutputSlots()
 
 		if (m_userConfig.sharedOutputTextureMode)
 		{
-			IDXGIResource* dxgiResource = nullptr;
-			hr = m_outputTextures[slot]->QueryInterface(
-				__uuidof(IDXGIResource), reinterpret_cast<void**>(&dxgiResource));
+			Microsoft::WRL::ComPtr<IDXGIResource> dxgiResource;
+			hr = m_outputSlots[slot].texture.As(&dxgiResource);
 			if (!CheckHResult(FAILED(hr) ? hr : (dxgiResource ? S_OK : E_POINTER), "QueryInterface: IDXGIResource", NvDecErrorCode::DisplayFailed))
 			{
 				DestroyOutputSlots();
 				return false;
 			}
 
-			hr = dxgiResource->GetSharedHandle(&m_outputFrames[slot].sharedHandle);
-			dxgiResource->Release();
-			if (!CheckHResult(FAILED(hr) ? hr : (m_outputFrames[slot].sharedHandle ? S_OK : E_HANDLE), "GetSharedHandle", NvDecErrorCode::DisplayFailed))
+			hr = dxgiResource->GetSharedHandle(&m_outputSlots[slot].frame.sharedHandle);
+			if (!CheckHResult(FAILED(hr) ? hr : (m_outputSlots[slot].frame.sharedHandle ? S_OK : E_HANDLE), "GetSharedHandle", NvDecErrorCode::DisplayFailed))
 			{
 				DestroyOutputSlots();
 				return false;
@@ -380,8 +373,7 @@ bool D3D11NvDecoder_Impl::CreateOutputSlots()
 
 		if (m_userConfig.sharedOutputKeyedMutex)
 		{
-			hr = m_outputTextures[slot]->QueryInterface(__uuidof(IDXGIKeyedMutex),
-				reinterpret_cast<void**>(&m_outputKeyedMutexes[slot]));
+			hr = m_outputSlots[slot].texture.As(&m_outputSlots[slot].keyedMutex);
 			if (!CheckHResult(hr, "QueryInterface: IDXGIKeyedMutex", NvDecErrorCode::DisplayFailed))
 			{
 				DestroyOutputSlots();
@@ -396,8 +388,8 @@ bool D3D11NvDecoder_Impl::CreateOutputSlots()
 		{
 			D3D11ImmediateContextGuard contextGuard(m_contextGate);
 			registered = CheckCudaResult(cuGraphicsD3D11RegisterResource(
-				&m_cudaOutputResources[slot],
-				m_outputTextures[slot],
+				&m_outputSlots[slot].cudaResource,
+				m_outputSlots[slot].texture.Get(),
 				CU_GRAPHICS_REGISTER_FLAGS_NONE));
 		}
 
@@ -407,22 +399,22 @@ bool D3D11NvDecoder_Impl::CreateOutputSlots()
 			return false;
 		}
 
-		m_outputFrames[slot].texture = m_outputTextures[slot];
-		m_outputFrames[slot].timestamp = 0;
-		m_outputFrames[slot].slot = slot;
+		m_outputSlots[slot].frame.texture = m_outputSlots[slot].texture.Get();
+		m_outputSlots[slot].frame.timestamp = 0;
+		m_outputSlots[slot].frame.slot = slot;
 	}
 
 	++m_outputPoolGeneration;
 	for (uint32_t slot = 0; slot < m_outputSlotCount; ++slot)
 	{
-		m_outputFrames[slot].poolGeneration = m_outputPoolGeneration;
+		m_outputSlots[slot].frame.poolGeneration = m_outputPoolGeneration;
 	}
 	return true;
 }
 
 void D3D11NvDecoder_Impl::DestroyOutputSlots()
 {
-	// Never destroy a generation while an asynchronous consumer owns a slot.
+	// 소비자가 프레임을 모두 반납한 뒤 출력 텍스처를 해제한다.
 	::AcquireSRWLockExclusive(&m_leaseLock);
 	while (::ReadAcquire(&m_referencedSlotCount) > 0)
 	{
@@ -436,28 +428,18 @@ void D3D11NvDecoder_Impl::DestroyOutputSlots()
 
 	for (uint32_t slot = 0; slot < kMaxOutputSlotCount; ++slot)
 	{
-		if (m_cudaOutputResources[slot])
+		if (m_outputSlots[slot].cudaResource)
 		{
-			CheckCudaResult(cuGraphicsUnregisterResource(m_cudaOutputResources[slot]));
-			m_cudaOutputResources[slot] = nullptr;
+			CheckCudaResult(cuGraphicsUnregisterResource(m_outputSlots[slot].cudaResource));
+			m_outputSlots[slot].cudaResource = nullptr;
 		}
 
-		if (m_outputKeyedMutexes[slot])
-		{
-			m_outputKeyedMutexes[slot]->Release();
-			m_outputKeyedMutexes[slot] = nullptr;
-		}
+		m_outputSlots[slot].keyedMutex.Reset();
 
-		if (m_outputTextures[slot])
-		{
-			m_outputTextures[slot]->Release();
-			m_outputTextures[slot] = nullptr;
-		}
+		m_outputSlots[slot].texture.Reset();
 
-		m_outputFrames[slot].texture = nullptr;
-		m_outputFrames[slot].sharedHandle = nullptr;
-		m_outputFrames[slot].timestamp = 0;
-		m_outputFrames[slot].slot = slot;
+		m_outputSlots[slot].frame = {};
+		m_outputSlots[slot].frame.slot = slot;
 	}
 }
 
@@ -472,16 +454,15 @@ bool D3D11NvDecoder_Impl::CreateBGRAStagingBuffers()
 	}
 
 	DestroyBGRAStagingBuffers();
-	m_bgraStagingPitch = 0;
 
 	for (uint32_t slot = 0; slot < m_outputSlotCount; ++slot)
 	{
 		// GPU 내부 메모리 구조에 맞추어 Aligned 된 메모리를 생성하기 위해
 		// cuMemAllocPitch 사용.
 		if (!CheckCudaResult(cuMemAllocPitch(
-			&m_bgraStagingBuffers[slot],
-			&m_bgraStagingPitch,
-			m_videoFormatDesc.lumaWidth * 4,
+			&m_outputSlots[slot].bgraBuffer,
+			&m_outputSlots[slot].bgraPitch,
+			static_cast<std::size_t>(m_videoFormatDesc.lumaWidth) * 4,
 			m_videoFormatDesc.lumaHeight,
 			16)))
 		{
@@ -495,16 +476,16 @@ bool D3D11NvDecoder_Impl::CreateBGRAStagingBuffers()
 
 void D3D11NvDecoder_Impl::DestroyBGRAStagingBuffers()
 {
-	// Cuda Device 메모리 해제
-	for (uint32_t slot = 0; slot < m_outputSlotCount; ++slot)
+	// 호출자는 이 디코더의 CUDA 컨텍스트를 활성화해야 한다.
+	for (auto& output : m_outputSlots)
 	{
-		if (m_bgraStagingBuffers[slot])
+		if (output.bgraBuffer)
 		{
-			CheckCudaResult(cuMemFree(m_bgraStagingBuffers[slot]));
-			m_bgraStagingBuffers[slot] = 0;
+			CheckCudaResult(cuMemFree(output.bgraBuffer), "cuMemFree");
+			output.bgraBuffer = 0;
 		}
+		output.bgraPitch = 0;
 	}
-	m_bgraStagingPitch = 0;
 }
 
 void D3D11NvDecoder_Impl::WaitForAllSlotGpuWork()
@@ -521,17 +502,22 @@ void D3D11NvDecoder_Impl::WaitForAllSlotGpuWork()
 
 	for (uint32_t slot = 0; slot < m_outputSlotCount; ++slot)
 	{
-		if (!m_decodeCompleteEvents[slot])
+		if (!m_outputSlots[slot].decodeCompleteEvent)
 		{
 			continue;
 		}
 
-		if (cuEventQuery(m_decodeCompleteEvents[slot]) == CUDA_SUCCESS)
+		const CUresult result = cuEventQuery(m_outputSlots[slot].decodeCompleteEvent);
+		if (result == CUDA_SUCCESS)
 		{
 			continue;
 		}
-
-		CheckCudaResult(cuEventSynchronize(m_decodeCompleteEvents[slot]));
+		if (result != CUDA_ERROR_NOT_READY)
+		{
+			CheckCudaResult(result, "cuEventQuery");
+			continue;
+		}
+		CheckCudaResult(cuEventSynchronize(m_outputSlots[slot].decodeCompleteEvent), "cuEventSynchronize");
 	}
 }
 
@@ -541,7 +527,7 @@ void D3D11NvDecoder_Impl::Destroy()
 	StopDecodeThread();
 
 	// 소비자가 멈춘 뒤에 큐를 닫는다.
-	DestroyInputQueue();
+	m_inputQueue.reset();
 
 	// 파서를 먼저 없애야 이후 콜백이 들어오지 않는다.
 	if (m_parserHandle)
@@ -568,10 +554,10 @@ void D3D11NvDecoder_Impl::Destroy()
 
 			for (uint32_t slot = 0; slot < kMaxOutputSlotCount; ++slot)
 			{
-				if (m_decodeCompleteEvents[slot])
+				if (m_outputSlots[slot].decodeCompleteEvent)
 				{
-					CheckCudaResult(cuEventDestroy(m_decodeCompleteEvents[slot]));
-					m_decodeCompleteEvents[slot] = nullptr;
+					CheckCudaResult(cuEventDestroy(m_outputSlots[slot].decodeCompleteEvent));
+					m_outputSlots[slot].decodeCompleteEvent = nullptr;
 				}
 			}
 
@@ -609,7 +595,6 @@ void D3D11NvDecoder_Impl::Destroy()
 	::InterlockedExchange(&m_referencedSlotCount, 0);
 	m_outputTextureWidth = 0;
 	m_outputTextureHeight = 0;
-	m_bgraStagingPitch = 0;
 	m_outputSlotCount = 0;
 
 	for (uint32_t slot = 0; slot < kMaxOutputSlotCount; ++slot)
@@ -617,17 +602,7 @@ void D3D11NvDecoder_Impl::Destroy()
 		::InterlockedExchange(&m_slotReferenceCounts[slot], 0);
 	}
 
-	if (m_D3D11Context)
-	{
-		m_D3D11Context->Release();
-		m_D3D11Context = nullptr;
-	}
-
-	if (m_D3D11Device)
-	{
-		m_D3D11Device->Release();
-		m_D3D11Device = nullptr;
-	}
+	m_D3D11Device.Reset();
 
 	m_contextGate = nullptr;
 }
@@ -754,6 +729,7 @@ int32_t D3D11NvDecoder_Impl::ReconfigureForVideoFormat(CUVIDEOFORMAT* videoForma
 
 bool D3D11NvDecoder_Impl::StartDecodeThread()
 {
+	// 워커 시작 전에 소유권과 콜백 구성을 확정한다.
 	if (IsFaulted() || m_sessionStarted)
 	{
 		return false;
@@ -762,18 +738,19 @@ bool D3D11NvDecoder_Impl::StartDecodeThread()
 	{
 		return CheckHResult(E_UNEXPECTED, "StartDecodeThread: initialization");
 	}
-	// 스레드 생성 전에 콜백 구성을 고정한다.
 	m_sessionStarted = true;
-	m_decodeThread = new (std::nothrow) DecodeThread();
-	if (!m_decodeThread)
+	try
+	{
+		m_decodeThread = std::make_unique<DecodeThread>();
+	}
+	catch (const std::bad_alloc&)
 	{
 		EnterFaultedState(NvDecErrorCode::DecoderFaulted, E_OUTOFMEMORY, "Create DecodeThread");
 		return false;
 	}
-	if (!m_decodeThread->Initialize(m_inputQueue, this))
+	if (!m_decodeThread->Initialize(m_inputQueue.get(), this))
 	{
-		delete m_decodeThread;
-		m_decodeThread = nullptr;
+		m_decodeThread.reset();
 		EnterFaultedState(NvDecErrorCode::DecoderFaulted, E_FAIL, "Start DecodeThread");
 		return false;
 	}
@@ -782,47 +759,32 @@ bool D3D11NvDecoder_Impl::StartDecodeThread()
 
 void D3D11NvDecoder_Impl::StopDecodeThread()
 {
+	// 큐 대기를 해제하고 워커에 합류한 뒤 객체를 해제한다.
 	if (!m_decodeThread)
 	{
 		return;
 	}
-
 	m_decodeThread->Shutdown();
-	delete m_decodeThread;
-	m_decodeThread = nullptr;
+	m_decodeThread.reset();
 }
 
-bool D3D11NvDecoder_Impl::CreateInputQueue(size_t depth, size_t bufferSize)
+bool D3D11NvDecoder_Impl::CreateInputQueue(std::size_t depth, std::size_t bufferSize)
 {
-	DestroyInputQueue();
-
-	m_inputQueue = new (std::nothrow) DecodePacketQueue();
-	if (!m_inputQueue)
+	// 초기화에 성공한 큐만 멤버로 넘긴다.
+	try
 	{
-		return false;
+		auto queue = std::make_unique<DecodePacketQueue>();
+		if (!queue->Initialize(depth, bufferSize))
+		{
+			return CheckHResult(E_FAIL, "Initialize DecodePacketQueue");
+		}
+		m_inputQueue = std::move(queue);
+		return true;
 	}
-
-	if (!m_inputQueue->Initialize(depth, bufferSize))
+	catch (const std::bad_alloc&)
 	{
-		DestroyInputQueue();
-		return false;
+		return CheckHResult(E_OUTOFMEMORY, "Create DecodePacketQueue");
 	}
-
-	return true;
-}
-
-void D3D11NvDecoder_Impl::DestroyInputQueue()
-{
-	if (!m_inputQueue)
-	{
-		return;
-	}
-
-	// 큐는 패킷을 자기 버퍼로 복사해 두므로 돌려줄 것이 없다.
-	// Shutdown 은 대기 중인 리더를 깨우기 위한 것이다.
-	m_inputQueue->Shutdown();
-	delete m_inputQueue;
-	m_inputQueue = nullptr;
 }
 
 bool D3D11NvDecoder_Impl::EnqueuePacket(const NvDecPacket& packet)
@@ -1249,9 +1211,9 @@ int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo)
 		return 1;
 	}
 
-	if (m_outputKeyedMutexes[slot])
+	if (m_outputSlots[slot].keyedMutex)
 	{
-		const HRESULT acquired = m_outputKeyedMutexes[slot]->AcquireSync(0, 8);
+		const HRESULT acquired = m_outputSlots[slot].keyedMutex->AcquireSync(0, 8);
 		if (acquired != S_OK)
 		{
 			if (acquired == WAIT_TIMEOUT)
@@ -1273,7 +1235,7 @@ int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo)
 	gateEntered = (m_contextGate != nullptr) && m_contextGate->Enter();
 
 	// 사전에 등록된 D3D11Texture2D 에 Map
-	if (!CheckCudaResult(cuGraphicsMapResources(1, &m_cudaOutputResources[slot], m_cudaStream), "cuGraphicsMapResources", NvDecErrorCode::DisplayFailed))
+	if (!CheckCudaResult(cuGraphicsMapResources(1, &m_outputSlots[slot].cudaResource, m_cudaStream), "cuGraphicsMapResources", NvDecErrorCode::DisplayFailed))
 	{
 		result = -1;
 		goto cleanup;
@@ -1292,13 +1254,13 @@ int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo)
 			m_videoFormatDesc.lumaWidth,
 			m_videoFormatDesc.lumaHeight,
 			srcPitch,
-			reinterpret_cast<uchar4*>(m_bgraStagingBuffers[slot]),
-			static_cast<int32_t>(m_bgraStagingPitch),
+			reinterpret_cast<uchar4*>(m_outputSlots[slot].bgraBuffer),
+			static_cast<std::int32_t>(m_outputSlots[slot].bgraPitch),
 			m_cudaStream);
 	}
 
 	// NV12 -> BGRA8 변환이 끝난 후 D3D11 Texture 로 데이터 복사
-	if (!CheckCudaResult(cuGraphicsSubResourceGetMappedArray(&cuArrayTexture, m_cudaOutputResources[slot], 0, 0), "cuGraphicsSubResourceGetMappedArray", NvDecErrorCode::DisplayFailed))
+	if (!CheckCudaResult(cuGraphicsSubResourceGetMappedArray(&cuArrayTexture, m_outputSlots[slot].cudaResource, 0, 0), "cuGraphicsSubResourceGetMappedArray", NvDecErrorCode::DisplayFailed))
 	{
 		result = -1;
 		goto cleanup;
@@ -1306,8 +1268,8 @@ int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo)
 
 	// Device to Device 로의 복사가 수행되어 매우 빠르다.
 	copy.srcMemoryType = CU_MEMORYTYPE_DEVICE;
-	copy.srcDevice = m_bgraStagingBuffers[slot];
-	copy.srcPitch = m_bgraStagingPitch;
+	copy.srcDevice = m_outputSlots[slot].bgraBuffer;
+	copy.srcPitch = m_outputSlots[slot].bgraPitch;
 	copy.dstMemoryType = CU_MEMORYTYPE_ARRAY;
 	copy.dstArray = cuArrayTexture;
 	copy.WidthInBytes = m_videoFormatDesc.lumaWidth * 4;
@@ -1322,14 +1284,14 @@ int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo)
 	frameReady = true;
 
 cleanup:
-	if (mappedGraphicsResource && !CheckCudaResult(cuGraphicsUnmapResources(1, &m_cudaOutputResources[slot], m_cudaStream), "cuGraphicsUnmapResources", NvDecErrorCode::DisplayFailed))
+	if (mappedGraphicsResource && !CheckCudaResult(cuGraphicsUnmapResources(1, &m_outputSlots[slot].cudaResource, m_cudaStream), "cuGraphicsUnmapResources", NvDecErrorCode::DisplayFailed))
 	{
 		result = -1;
 	}
 
 	// The event covers Unmap as well as the CUDA copy. A keyed producer must
 	// finish GPU access before handing ownership to the other D3D11 device.
-	if (frameReady && result > 0 && !CheckCudaResult(cuEventRecord(m_decodeCompleteEvents[slot], m_cudaStream), "cuEventRecord", NvDecErrorCode::DisplayFailed))
+	if (frameReady && result > 0 && !CheckCudaResult(cuEventRecord(m_outputSlots[slot].decodeCompleteEvent, m_cudaStream), "cuEventRecord", NvDecErrorCode::DisplayFailed))
 	{
 		result = -1;
 	}
@@ -1339,7 +1301,7 @@ cleanup:
 		{
 			result = -1;
 		}
-		const HRESULT released = m_outputKeyedMutexes[slot]->ReleaseSync(0);
+		const HRESULT released = m_outputSlots[slot].keyedMutex->ReleaseSync(0);
 		if (!CheckHResult(released == S_OK ? S_OK : (FAILED(released) ? released : E_FAIL), "ReleaseSync", NvDecErrorCode::DisplayFailed))
 		{
 			result = -1;
@@ -1363,7 +1325,7 @@ cleanup:
 
 	if (frameReady && result > 0)
 	{
-		m_outputFrames[slot].timestamp = displayInfo->timestamp;
+		m_outputSlots[slot].frame.timestamp = displayInfo->timestamp;
 		::InterlockedIncrement(&m_inputSequence);
 	}
 	return result;
@@ -1416,7 +1378,7 @@ D3D11NvDecoder_Impl::Frame* D3D11NvDecoder_Impl::AcquireFrame()
 	}
 
 	// Decode 완료 이벤트를 기다린 후에 넘긴다.
-	if (m_decodeCompleteEvents[slot])
+	if (m_outputSlots[slot].decodeCompleteEvent)
 	{
 		ScopedCudaContext cudaContext(*this);
 		if (!cudaContext.IsActive())
@@ -1425,7 +1387,7 @@ D3D11NvDecoder_Impl::Frame* D3D11NvDecoder_Impl::AcquireFrame()
 			return nullptr;
 		}
 
-		if (!CheckCudaResult(cuEventSynchronize(m_decodeCompleteEvents[slot]), "cuEventSynchronize", NvDecErrorCode::DisplayFailed))
+		if (!CheckCudaResult(cuEventSynchronize(m_outputSlots[slot].decodeCompleteEvent), "cuEventSynchronize", NvDecErrorCode::DisplayFailed))
 		{
 			EnterFaultedState(NvDecErrorCode::DisplayFailed);
 			return nullptr;
@@ -1436,8 +1398,8 @@ D3D11NvDecoder_Impl::Frame* D3D11NvDecoder_Impl::AcquireFrame()
 	::InterlockedIncrement(&m_referencedSlotCount);
 	::InterlockedIncrement(&m_outputSequence);
 
-	m_outputFrames[slot].slot = slot;
-	return &m_outputFrames[slot];
+	m_outputSlots[slot].frame.slot = slot;
+	return &m_outputSlots[slot].frame;
 }
 
 void D3D11NvDecoder_Impl::ReleaseFrame(Frame* frame)
@@ -1448,7 +1410,7 @@ void D3D11NvDecoder_Impl::ReleaseFrame(Frame* frame)
 	}
 
 	const uint32_t slot = frame->slot;
-	if (slot >= m_outputSlotCount || frame != &m_outputFrames[slot])
+	if (slot >= m_outputSlotCount || frame != &m_outputSlots[slot].frame)
 	{
 		CheckHResult(E_INVALIDARG, "ReleaseFrame: foreign frame");
 		return;
@@ -1514,13 +1476,13 @@ bool D3D11NvDecoder_Impl::GetSharedOutputPool(D3D11NvDecoder::SharedOutputPool& 
 	{
 		// 모든 슬롯의 핸들이 준비돼 있어야 풀 전체를 소비자에게 등록할 수 있다.
 		// 실패 시 false를 반환하므로 호출자는 부분적으로 채워진 결과를 사용하면 안 된다.
-		if (!m_outputFrames[i].sharedHandle)
+		if (!m_outputSlots[i].frame.sharedHandle)
 		{
 			return false;
 		}
 
 		// 핸들 값만 빌려준다. 소비자는 자신의 디바이스에서 열어 텍스처 참조를 확보한다.
-		pool.handles[i] = m_outputFrames[i].sharedHandle;
+		pool.handles[i] = m_outputSlots[i].frame.sharedHandle;
 	}
 
 	// 유효한 핸들 개수와 풀 세대를 전달한다. 세대가 바뀌면 소비자는 풀을 다시 등록해야 한다.
@@ -1543,7 +1505,7 @@ bool D3D11NvDecoder_Impl::RetainFrame(const Frame& frame)
 	// 슬롯 범위를 먼저 확인해 아래 배열 접근이 유효한지 보장한다.
 	const bool valid = slot < m_outputSlotCount &&
 		// 이 디코더가 보관한 원본 Frame만 허용한다. 구조체를 복사한 사본은 허용하지 않는다.
-		&frame == &m_outputFrames[slot] &&
+		&frame == &m_outputSlots[slot].frame &&
 		// 현재 출력 풀에 속하는 프레임인지 확인한다.
 		frame.poolGeneration == m_outputPoolGeneration &&
 		// 이미 획득한 프레임만 유지할 수 있다. 반납이 끝난 슬롯을 다시 획득하는 함수가 아니다.

@@ -20,22 +20,6 @@ enum class NvDecErrorCode : uint32_t
 	DecoderFaulted,       // 실패가 연속 누적되어 세션을 포기
 };
 
-// 진단 및 벤치마크용 누적 통계.
-struct NvDecStats
-{
-	uint64_t parsedPackets = 0;          // Parse 호출 성공 횟수
-	uint64_t dequeuedPackets = 0;        // 유입 큐에서 디코드 스레드가 꺼낸 수
-	uint64_t droppedInputQueue = 0;      // 유입 큐가 가득 차 버린 수
-	uint64_t packetsFailed = 0;          // Parse 실패 횟수 (디코드 스레드를 쓸 때만)
-	uint64_t decodedFrames = 0;          // 텍스처까지 완성된 프레임 수
-	uint64_t deliveredFrames = 0;        // AcquireFrame 으로 앱에 나간 수
-	uint64_t droppedPoolExhausted = 0;   // 앱이 반납하지 않아 버린 수
-	uint64_t droppedNotConsumed = 0;     // 앱이 가져가지 않아 건너뛴 수
-	uint64_t droppedDisplayFailed = 0;   // 변환/복사 실패로 버린 수
-	uint32_t framesHeldByApp = 0;        // 현재 앱이 들고 있는 슬롯 수
-	bool faulted = false;
-};
-
 // 디코더에 넣는 비트스트림 한 덩어리.
 //
 // data 는 EnqueuePacket 이 반환할 때까지만 유효하면 된다 - 큐가 자기 버퍼로
@@ -81,7 +65,7 @@ struct NvDecConfig
 
 	// 앱이 프레임을 못 따라갈 때 몇 장까지 밀리도록 둘지.
 	// 이보다 밀리면 최신 프레임으로 건너뛴다(라이브 영상은 최신이 중요하다).
-	// 건너뛴 수는 droppedNotConsumed 로 집계된다.
+	// 0이면 이 지연 기준에 따른 건너뛰기를 사용하지 않는다.
 	uint32_t maxOutputLagFrames = 3;
 
 	// NVDEC 파서가 관리할 디코드 서페이스 상한.

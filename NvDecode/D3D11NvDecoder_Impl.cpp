@@ -139,18 +139,6 @@ namespace
 
 		return factor;
 	}
-
-	uint32_t GetChromaPlaneCount(cudaVideoSurfaceFormat eSurfaceFormat)
-	{
-		switch (eSurfaceFormat)
-		{
-		case cudaVideoSurfaceFormat_YUV444:
-		case cudaVideoSurfaceFormat_YUV444_16Bit:
-			return 2;
-		default:
-			return 1;
-		}
-	}
 }
 // =============================================================================
 // 생성 / 소멸
@@ -215,12 +203,6 @@ bool D3D11NvDecoder_Impl::Initialize(
 	::InterlockedExchange(&m_faulted, FALSE);
 	::InterlockedExchange(&m_consecutiveLostFrames, 0);
 	::InterlockedExchange(&m_referencedSlotCount, 0);
-	::InterlockedExchange64(&m_parsedPacketCount, 0);
-	::InterlockedExchange64(&m_decodedFrameCount, 0);
-	::InterlockedExchange64(&m_deliveredFrameCount, 0);
-	::InterlockedExchange64(&m_droppedPoolExhaustedCount, 0);
-	::InterlockedExchange64(&m_droppedNotConsumedCount, 0);
-	::InterlockedExchange64(&m_droppedDisplayFailedCount, 0);
 
 	for (uint32_t slot = 0; slot < kMaxOutputSlotCount; ++slot)
 	{
@@ -741,7 +723,6 @@ int32_t D3D11NvDecoder_Impl::ReconfigureForVideoFormat(CUVIDEOFORMAT* videoForma
 		m_videoFormatDesc.lumaWidth = videoFormat->display_area.right - videoFormat->display_area.left;
 		m_videoFormatDesc.lumaHeight = videoFormat->display_area.bottom - videoFormat->display_area.top;
 		m_videoFormatDesc.chromaHeight = static_cast<uint32_t>(ceil(m_videoFormatDesc.lumaHeight * GetChromaHeightFactor(m_videoFormatDesc.outputFormat)));
-		m_videoFormatDesc.chromaPlanes = GetChromaPlaneCount(m_videoFormatDesc.outputFormat);
 		m_currentVideoFormat = *videoFormat;
 		return static_cast<int32_t>(SequenceResult::KeepSurfaceCount);
 	}
@@ -775,7 +756,6 @@ int32_t D3D11NvDecoder_Impl::ReconfigureForVideoFormat(CUVIDEOFORMAT* videoForma
 	m_videoFormatDesc.lumaWidth = videoFormat->display_area.right - videoFormat->display_area.left;
 	m_videoFormatDesc.lumaHeight = videoFormat->display_area.bottom - videoFormat->display_area.top;
 	m_videoFormatDesc.chromaHeight = static_cast<uint32_t>(ceil(m_videoFormatDesc.lumaHeight * GetChromaHeightFactor(m_videoFormatDesc.outputFormat)));
-	m_videoFormatDesc.chromaPlanes = GetChromaPlaneCount(m_videoFormatDesc.outputFormat);
 	if (m_videoFormatDesc.decodeSurfaceCount < videoFormat->min_num_decode_surfaces)
 	{
 		m_videoFormatDesc.decodeSurfaceCount = videoFormat->min_num_decode_surfaces;
@@ -964,7 +944,6 @@ bool D3D11NvDecoder_Impl::Parse(const uint8_t* data, uint32_t size, uint64_t tim
 		return false;
 	}
 
-	::InterlockedIncrement64(&m_parsedPacketCount);
 	return true;
 }
 
@@ -1060,7 +1039,6 @@ int32_t D3D11NvDecoder_Impl::OnVideoSequence(CUVIDEOFORMAT* videoFormat)
 	videoFormatDesc.codec = videoFormat->codec;
 	videoFormatDesc.chromaFormat = videoFormat->chroma_format;
 	videoFormatDesc.bitDepthMinus8 = videoFormat->bit_depth_luma_minus8;
-	videoFormatDesc.bitsPerPixel = videoFormat->bit_depth_luma_minus8 > 0 ? 2 : 1;
 
 	if (videoFormat->chroma_format == cudaVideoChromaFormat_420 || videoFormat->chroma_format == cudaVideoChromaFormat_Monochrome)
 		videoFormatDesc.outputFormat = videoFormat->bit_depth_luma_minus8 ? cudaVideoSurfaceFormat_P016 : cudaVideoSurfaceFormat_NV12;
@@ -1076,7 +1054,6 @@ int32_t D3D11NvDecoder_Impl::OnVideoSequence(CUVIDEOFORMAT* videoFormat)
 	videoFormatDesc.lumaWidth = videoFormat->display_area.right - videoFormat->display_area.left;
 	videoFormatDesc.lumaHeight = videoFormat->display_area.bottom - videoFormat->display_area.top;
 	videoFormatDesc.chromaHeight = static_cast<uint32_t>(ceil(videoFormatDesc.lumaHeight * GetChromaHeightFactor(videoFormatDesc.outputFormat)));
-	videoFormatDesc.chromaPlanes = GetChromaPlaneCount(videoFormatDesc.outputFormat);
 	videoFormatDesc.interlaceMode = videoFormat->progressive_sequence ? cudaVideoDeinterlaceMode_Weave : cudaVideoDeinterlaceMode_Adaptive;
 	videoFormatDesc.decodeSurfaceCount = static_cast<uint32_t>(decodeSurfaceCount);
 
@@ -1210,7 +1187,6 @@ int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo)
 	{
 		// 앱이 가져가지 않아 링이 한 바퀴 찼다. 오래된 것을 버리고 진행한다.
 		const LONG skipTo = currentWrite - static_cast<LONG>(m_outputSlotCount) + 1;
-		::InterlockedExchangeAdd64(&m_droppedNotConsumedCount, skipTo - currentRead);
 		::InterlockedExchange(&m_outputSequence, skipTo);
 	}
 
@@ -1221,7 +1197,6 @@ int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo)
 	// 이번 프레임을 버리고 앱에 알린다.
 	if (IsSlotReferenced(slot))
 	{
-		::InterlockedIncrement64(&m_droppedPoolExhaustedCount);
 		NVDEC_API_CALL(cuvidUnmapVideoFrame(m_decoderHandle, srcFrame));
 		NVDEC_API_CALL(cuvidCtxUnlock(m_videoContextLock, 0));
 		RecordLostFrame(NvDecErrorCode::OutputPoolExhausted);
@@ -1235,7 +1210,6 @@ int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo)
 		{
 			if (acquired == WAIT_TIMEOUT)
 			{
-				::InterlockedIncrement64(&m_droppedPoolExhaustedCount);
 				RecordLostFrame(NvDecErrorCode::OutputPoolExhausted);
 			}
 			else result = -1;
@@ -1327,7 +1301,6 @@ cleanup:
 	{
 		m_outputFrames[slot].timestamp = displayInfo->timestamp;
 		::InterlockedIncrement(&m_inputSequence);
-		::InterlockedIncrement64(&m_decodedFrameCount);
 		ResetLostFrameStreak();
 	}
 	return result;
@@ -1365,7 +1338,6 @@ D3D11NvDecoder_Impl::Frame* D3D11NvDecoder_Impl::AcquireFrame()
 		if (skipped > 0)
 		{
 			::InterlockedExchange(&m_outputSequence, skipTarget);
-			::InterlockedExchangeAdd64(&m_droppedNotConsumedCount, skipped);
 			currentRead = skipTarget;
 			InvokeErrorCallback(NvDecErrorCode::OutputNotConsumed);
 		}
@@ -1399,7 +1371,6 @@ D3D11NvDecoder_Impl::Frame* D3D11NvDecoder_Impl::AcquireFrame()
 	::InterlockedExchange(&m_slotReferenceCounts[slot], 1);
 	::InterlockedIncrement(&m_referencedSlotCount);
 	::InterlockedIncrement(&m_outputSequence);
-	::InterlockedIncrement64(&m_deliveredFrameCount);
 
 	m_outputFrames[slot].slot = slot;
 	return &m_outputFrames[slot];
@@ -1478,59 +1449,12 @@ void D3D11NvDecoder_Impl::ResetLostFrameStreak()
 }
 
 // =============================================================================
-// 통계 / 진단
-// =============================================================================
-
-void D3D11NvDecoder_Impl::GetStats(NvDecStats& stats) const
-{
-	stats.parsedPackets = static_cast<uint64_t>(
-		::ReadAcquire64(&m_parsedPacketCount));
-	stats.decodedFrames = static_cast<uint64_t>(
-		::ReadAcquire64(&m_decodedFrameCount));
-	stats.deliveredFrames = static_cast<uint64_t>(
-		::ReadAcquire64(&m_deliveredFrameCount));
-	stats.droppedPoolExhausted = static_cast<uint64_t>(
-		::ReadAcquire64(&m_droppedPoolExhaustedCount));
-	stats.droppedNotConsumed = static_cast<uint64_t>(
-		::ReadAcquire64(&m_droppedNotConsumedCount));
-	stats.droppedDisplayFailed = static_cast<uint64_t>(
-		::ReadAcquire64(&m_droppedDisplayFailedCount));
-	stats.framesHeldByApp = static_cast<uint32_t>(
-		::ReadAcquire(&m_referencedSlotCount));
-	stats.faulted = IsFaulted();
-
-	// 큐 펌프를 쓰지 않으면 이 값들은 0 으로 남는다.
-	if (m_inputQueue)
-	{
-		stats.droppedInputQueue = m_inputQueue->GetDropCount();
-		stats.dequeuedPackets = m_inputQueue->GetDequeuedCount();
-	}
-
-	if (m_decodeThread)
-	{
-		m_decodeThread->FillStats(stats);
-	}
-}
-
-// =============================================================================
 // getter / setter
 // =============================================================================
 
 bool D3D11NvDecoder_Impl::IsFaulted() const
 {
 	return ::ReadAcquire(&m_faulted) == TRUE;
-}
-
-uint32_t D3D11NvDecoder_Impl::GetInputSlotIndex() const
-{
-	const LONG sequence = ::ReadAcquire(&m_inputSequence);
-	return static_cast<uint32_t>(sequence) & (m_outputSlotCount - 1U);
-}
-
-uint32_t D3D11NvDecoder_Impl::GetOutputSlotIndex() const
-{
-	const LONG sequence = ::ReadAcquire(&m_outputSequence);
-	return static_cast<uint32_t>(sequence) & (m_outputSlotCount - 1U);
 }
 
 bool D3D11NvDecoder_Impl::IsSlotReferenced(uint32_t slot) const

@@ -175,7 +175,6 @@ bool DecodePacketQueue::EnqueuePacket(const InputPacket& packet)
 		m_readPos = FindNextSlotWithState(m_states, m_packetCount, WrapRingIndex(droppedIndex + 1, m_packetCount), SLOT_QUEUED);
 
 		--m_queuedCount;
-		::InterlockedIncrement64(&m_dropCount);
 		m_writePos = droppedIndex;
 	}
 	else
@@ -309,7 +308,6 @@ void DecodePacketQueue::ReleaseReadPacket()
 		m_items[m_heldPos].size = 0;
 		m_items[m_heldPos].timestamp = 0;
 		::InterlockedExchange(&m_hasHeldPacket, FALSE);
-		::InterlockedIncrement(&m_dequeuedCount);
 	}
 	::ReleaseSRWLockExclusive(&m_lock);
 }
@@ -328,20 +326,4 @@ void DecodePacketQueue::Shutdown()
 bool DecodePacketQueue::IsRunning() const
 {
 	return ::ReadAcquire(&m_running) != FALSE;
-}
-
-uint32_t DecodePacketQueue::GetDequeuedCount() const
-{
-	return static_cast<uint32_t>(::ReadAcquire(&m_dequeuedCount));
-}
-
-uint64_t DecodePacketQueue::GetDropCount() const
-{
-	return static_cast<uint64_t>(
-		::ReadAcquire64(&m_dropCount));
-}
-
-size_t DecodePacketQueue::GetBufferSize() const
-{
-	return m_bufferSize;
 }

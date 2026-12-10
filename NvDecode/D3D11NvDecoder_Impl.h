@@ -31,7 +31,7 @@ public:
 		cudaVideoDeinterlaceMode interlaceMode = cudaVideoDeinterlaceMode::cudaVideoDeinterlaceMode_Weave;
 
 		uint8_t bitDepthMinus8 = 0;
-		uint32_t bitsPerPixel = 0;
+
 
 		uint32_t codedWidth = 0;
 		uint32_t codedHeight = 0;
@@ -42,7 +42,7 @@ public:
 		uint32_t lumaWidth = 0;
 		uint32_t lumaHeight = 0;
 		uint32_t chromaHeight = 0;
-		uint32_t chromaPlanes = 0;
+
 
 		uint32_t decodeSurfaceCount = 0;
 	};
@@ -110,10 +110,7 @@ public:
 	bool RetainFrame(const Frame& frame);
 	bool GetSharedOutputPool(D3D11NvDecoder::SharedOutputPool& pool) const;
 
-	// =====================================================================
-	// 통계 / 상태 조회
-	// =====================================================================
-	void GetStats(NvDecStats& stats) const;
+
 	bool IsFaulted() const;
 
 private:
@@ -152,10 +149,6 @@ private:
 	void ResetLostFrameStreak();
 
 	// --- 조회 ---
-	// 출력 슬롯 링의 두 커서. Input 은 다음에 쓸 슬롯이고 — 앱이 들고 있으면
-	// 쓸 수 없다 — Output 은 AcquireFrame 이 다음에 꺼낼 슬롯이다.
-	uint32_t GetInputSlotIndex() const;
-	uint32_t GetOutputSlotIndex() const;
 	bool IsSlotReferenced(uint32_t slot) const;
 
 private:
@@ -228,9 +221,6 @@ private:
 	// 래핑하지 않는 단조증가 카운터. 슬롯은 & (count - 1) 로 얻는다.
 	// =====================================================================
 	alignas(64) volatile LONG m_inputSequence = 0;
-	volatile LONG64 m_parsedPacketCount = 0;
-	volatile LONG64 m_decodedFrameCount = 0;
-	volatile LONG64 m_droppedPoolExhaustedCount = 0;
 
 	// =====================================================================
 	// 소비 측 — AcquireFrame / ReleaseFrame 이 쓴다
@@ -240,13 +230,6 @@ private:
 	CONDITION_VARIABLE m_leaseChanged = CONDITION_VARIABLE_INIT;
 	// 참조 수가 1 이상인 출력 슬롯의 개수.
 	volatile LONG m_referencedSlotCount = 0;
-	volatile LONG64 m_deliveredFrameCount = 0;
-
-	// =====================================================================
-	// 양쪽이 함께 갱신하는 것
-	// =====================================================================
-	alignas(64) volatile LONG64 m_droppedNotConsumedCount = 0;
-	volatile LONG64 m_droppedDisplayFailedCount = 0;
 
 	// =====================================================================
 	// 읽기 위주 상태

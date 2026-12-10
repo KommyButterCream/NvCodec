@@ -113,6 +113,7 @@
     <ClInclude Include="..\NvDecode\D3D11NvDecoder.h" />
     <ClInclude Include="..\NvDecode\D3D11NvDecoder_Impl.h" />
     <ClInclude Include="..\NvDecode\DecodeThread.h" />
+    <ClInclude Include="..\NvDecode\NvDecConfig.h" />
     <ClInclude Include="..\NvEncode\D3D11NvEncoder.h" />
     <ClInclude Include="..\NvEncode\D3D11NvEncoder_Impl.h" />
     <ClInclude Include="..\NvEncode\D3D11VideoProcessorNV12.h" />

@@ -13,8 +13,8 @@ class DecodePacketQueue;
 // 지금은 D3D11NvDecoder 가 소유하고 StartDecodeThread 로 시작한다.
 //
 // AcquireFrame 으로 받은 프레임은 콜백이 반환하는 즉시 ReleaseFrame 으로
-// 반납한다. 콜백 밖으로 텍스처를 들고 나가려면 이 스레드를 쓰지 말고
-// 앱이 직접 AcquireFrame / ReleaseFrame 을 호출해야 한다.
+// 반납한다. 콜백 밖에서 사용하려면 콜백 안에서 RetainFrame을 호출하고,
+// 사용이 끝나면 유지한 참조마다 ReleaseFrame으로 반납한다.
 class DecodeThread final : public Core::Concurrency::ThreadBase
 {
 public:
@@ -31,10 +31,6 @@ public:
 
 	void SetFrameCallback(FrameCallback callback, void* userData);
 
-	// 큐에서 꺼냈지만 디코딩되지 않은 패킷 수를 채운다.
-	// 나머지 필드는 건드리지 않는다 — 디코더가 자기 값을 이미 채웠다.
-	void FillStats(NvDecStats& stats) const;
-
 private:
 	void Run() override;
 
@@ -48,6 +44,4 @@ private:
 	FrameCallback m_frameCallback = nullptr;
 	void* m_frameCallbackUserData = nullptr;
 	mutable SRWLOCK m_callbackLock = SRWLOCK_INIT;
-
-	alignas(8) volatile LONG64 m_packetsFailedCount = 0;
 };

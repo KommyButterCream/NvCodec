@@ -27,30 +27,30 @@ public:
     D3D11VideoProcessorNV12(D3D11VideoProcessorNV12&&) = delete;
     D3D11VideoProcessorNV12& operator=(D3D11VideoProcessorNV12&&) = delete;
 
-	// 주의: 호출자가 contextGate 를 이미 획득한 상태로 호출해야 한다.
-	// (게이트는 재귀 획득이 불가능하므로 여기서 다시 잡지 않는다.)
-	// 전달받은 게이트는 Convert 등 이후 호출에서 사용한다.
+	// 주의 : 호출자가 contextGate 를 이미 획득한 상태로 호출해야 한다.
 	HRESULT Initialize(
 		ID3D11Device* device,
 		ID3D11DeviceContext* context,
 		std::int32_t width,
 		std::int32_t height,
+		std::uint32_t slotCount,
 		ID3D11ImmediateContextGate* contextGate);
 
-	HRESULT SetInputTextures(
-		ID3D11Texture2D** textures,
-		std::uint32_t bufferCount);
-
-	HRESULT SetOutputTextures(
-		ID3D11Texture2D** textures,
-		std::uint32_t bufferCount);
+	// 주의 : 초기화 중 호출자가 context gate를 보유한 상태에서 호출한다.
+	HRESULT SetSlotTextures(
+		std::uint32_t slot,
+		ID3D11Texture2D* input,
+		ID3D11Texture2D* output);
 
 	HRESULT Convert(std::uint32_t slot);
 	void Destroy();
 
 private:
-	void ReleaseInputViews();
-	void ReleaseOutputViews();
+	struct NV12ConvertSlotViews
+	{
+		Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> input;
+		Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> output;
+	};
 
 private:
 	Microsoft::WRL::ComPtr<ID3D11Device> m_D3D11Device;
@@ -60,13 +60,10 @@ private:
 	Microsoft::WRL::ComPtr<ID3D11VideoDevice> m_videoDevice;
 	Microsoft::WRL::ComPtr<ID3D11VideoContext> m_videoContext;
 
-	Microsoft::WRL::ComPtr<ID3D11VideoProcessorEnumerator> m_enum;
+	Microsoft::WRL::ComPtr<ID3D11VideoProcessorEnumerator> m_videoProcessorEnum;
 	Microsoft::WRL::ComPtr<ID3D11VideoProcessor> m_processor;
 
-	std::unique_ptr<Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView>[]> m_inputViews;
-	std::unique_ptr<Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView>[]> m_outputViews;
-
-	std::uint32_t m_inputViewCount = 0;
-	std::uint32_t m_outputViewCount = 0;
+	std::unique_ptr<NV12ConvertSlotViews[]> m_views;
+	std::uint32_t m_slotCount = 0;
 };
 

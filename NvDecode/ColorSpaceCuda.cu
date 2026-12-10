@@ -1,64 +1,85 @@
 ﻿#include "ColorSpaceCuda.cuh"
 #include <device_launch_parameters.h>
 
-// Utility
-__device__ __forceinline__ uint8_t clampToByte(int32_t value)
+#include <cstddef> // for std::size_t
+#include <cstdint> // for std::int32_t, std::uint8_t, std::uint32_t
+
+namespace
 {
-    return (value < 0) ? 0 : (value > 255 ? 255 : value);
+    __device__ __forceinline__ std::uint8_t ClampToByte(std::int32_t value)
+    {
+        if (value < 0)
+        {
+            return 0;
+        }
+        if (value > 255)
+        {
+            return 255;
+        }
+        return static_cast<std::uint8_t>(value);
+    }
+
+    __global__ void NV12ToBGRAKernel(
+        const std::uint8_t* __restrict__ yPlane,
+        const std::uint8_t* __restrict__ uvPlane,
+        std::uint32_t width,
+        std::uint32_t height,
+        std::size_t sourcePitch,
+        uchar4* __restrict__ destination,
+        std::size_t destinationPitch)
+    {
+        const std::uint32_t x = blockIdx.x * blockDim.x + threadIdx.x;
+        const std::uint32_t y = blockIdx.y * blockDim.y + threadIdx.y;
+        if (x >= width || y >= height)
+        {
+            return;
+        }
+        const std::size_t yOffset = static_cast<std::size_t>(y) * sourcePitch + x;
+        const std::size_t uvOffset = static_cast<std::size_t>(y / 2U) * sourcePitch + (x & ~1U);
+        const std::int32_t luma = yPlane[yOffset];
+        const std::int32_t u = static_cast<std::int32_t>(uvPlane[uvOffset]) - 128;
+        const std::int32_t v = static_cast<std::int32_t>(uvPlane[uvOffset + 1]) - 128;
+
+        // 기존 인코더와 맞춘 BT.709 전체 범위 변환식을 유지한다.
+        const std::int32_t red = luma + ((403 * v + 128) >> 8);
+        const std::int32_t green = luma - ((48 * u + 120 * v + 128) >> 8);
+        const std::int32_t blue = luma + ((475 * u + 128) >> 8);
+        uchar4 pixel = {};
+        pixel.x = ClampToByte(blue);
+        pixel.y = ClampToByte(green);
+        pixel.z = ClampToByte(red);
+        pixel.w = 255;
+        auto* row = reinterpret_cast<uchar4*>(
+            reinterpret_cast<std::uint8_t*>(destination) + static_cast<std::size_t>(y) * destinationPitch);
+        row[x] = pixel;
+    }
 }
 
-// Kernel
-__global__ void NV12ToBGRAKernel(
-    const uint8_t* __restrict__ yPlane,
-    const uint8_t* __restrict__ uvPlane,
-    int32_t width,
-    int32_t height,
-    int32_t srcPitch,
-    uchar4* __restrict__ dst,
-    int32_t dstPitch)
+cudaError_t ConvertNV12ToBGRA(
+    const std::uint8_t* srcY,
+    const std::uint8_t* srcUV,
+    std::uint32_t width,
+    std::uint32_t height,
+    std::size_t srcPitch,
+    uchar4* destination,
+    std::size_t destinationPitch,
+    cudaStream_t stream)
 {
-    int32_t x = blockIdx.x * blockDim.x + threadIdx.x;
-    int32_t y = blockIdx.y * blockDim.y + threadIdx.y;
-
-    if (x >= width || y >= height) return;
-
-    // 1. Y 값 읽기
-    int32_t Y = yPlane[y * srcPitch + x];
-
-    // 2. UV 값 읽기 (NV12: 인터리브드)
-    int32_t uvIdx = (y >> 1) * srcPitch + (x & ~1); // x & ~1 은 (x >> 1) * 2 와 같음
-    int32_t U = (int32_t)uvPlane[uvIdx] - 128;
-    int32_t V = (int32_t)uvPlane[uvIdx + 1] - 128;
-
-    // 3. BT.709 Full Range 정밀 계산
-    int32_t R = Y + ((403 * V + 128) >> 8);
-    int32_t G = Y - ((48 * U + 120 * V + 128) >> 8);
-    int32_t B = Y + ((475 * U + 128) >> 8);
-
-    // 4. 결과 조립. dst 는 DXGI_FORMAT_B8G8R8A8_UNORM 이라 x=B, y=G, z=R, w=A 다.
-    uchar4 out;
-    out.x = clampToByte(B);
-    out.y = clampToByte(G);
-    out.z = clampToByte(R);
-    out.w = 255;
-
-    // 5. 메모리 쓰기 (Pitch 단위 안전 쓰기)
-    uchar4* pDstLine = (uchar4*)((uint8_t*)dst + y * dstPitch);
-    pDstLine[x] = out;
-}
-
-void ConvertNV12ToBGRA(uint8_t* srcY, uint8_t* srcUV, int32_t width, int32_t height, int32_t srcPitch, uchar4* dst, int32_t dstPitch, cudaStream_t stream)
-{
-    dim3 block(16, 16);
-    dim3 grid((width + block.x - 1) / block.x, (height + block.y - 1) / block.y);
-
-    NV12ToBGRAKernel << <grid, block, 0, stream >> > (
-        srcY,
-        srcUV,
-        width,
-        height,
-        srcPitch,
-        dst,
-        dstPitch
-        );
+    // NV12 샘플 단위와 행 간격을 검사한다.
+    if (!srcY || !srcUV || !destination || width == 0 || height == 0 ||
+        (width % 2U) != 0 || (height % 2U) != 0 || srcPitch < width ||
+        destinationPitch / sizeof(uchar4) < width)
+    {
+        return cudaErrorInvalidValue;
+    }
+    const cudaError_t previousError = cudaGetLastError();
+    if (previousError != cudaSuccess)
+    {
+        return previousError;
+    }
+    const dim3 block(16, 16);
+    const dim3 grid((width - 1U) / block.x + 1U, (height - 1U) / block.y + 1U);
+    NV12ToBGRAKernel<<<grid, block, 0, stream>>>(
+        srcY, srcUV, width, height, srcPitch, destination, destinationPitch);
+    return cudaGetLastError();
 }

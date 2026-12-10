@@ -22,13 +22,14 @@ enum class NvDecErrorCode : uint32_t
 };
 
 // 최초 실패의 분류와 원본 오류를 보존
-// HRESULT 와 CUDA 결과 중 해당 오류에 사용하는 값만 설정
+// HRESULT, CUDA Driver, CUDA Runtime 중 해당 오류 값만 설정
 struct NvDecErrorInfo
 {
 	NvDecErrorCode code = NvDecErrorCode::None;
 
 	std::int32_t nativeHResult = 0;
 	std::int32_t cudaResult = 0;
+	std::int32_t cudaRuntimeResult = 0;
 
 	const char* operation = nullptr;
 	const char* sourceFile = nullptr;

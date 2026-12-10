@@ -8,7 +8,7 @@
 #include <new> // for std::bad_alloc
 #include <memory> // for std::make_unique
 #include <utility> // for std::move
-#include <cstdint> // for std::int32_t, std::uint32_t, std::uint64_t
+#include <cstdint> // for std::int32_t, std::uint8_t, std::uint32_t, std::uint64_t
 #include <cstddef> // for std::size_t
 #include <limits> // for std::numeric_limits
 
@@ -42,10 +42,17 @@ public:
 	}
 	~ScopedCudaContext()
 	{
-		if (m_active)
+		Close();
+	}
+	bool Close()
+	{
+		// 명시적으로 닫으면 성공 경로에서도 복원 실패를 전달할 수 있다.
+		if (!m_active)
 		{
-			m_owner.CheckCudaResult(cuCtxPopCurrent(nullptr), "cuCtxPopCurrent");
+			return true;
 		}
+		m_active = false;
+		return m_owner.CheckCudaResult(cuCtxPopCurrent(nullptr), "cuCtxPopCurrent");
 	}
 	ScopedCudaContext(const ScopedCudaContext&) = delete;
 	ScopedCudaContext& operator=(const ScopedCudaContext&) = delete;
@@ -129,6 +136,11 @@ bool D3D11NvDecoder_Impl::Initialize(
 	// 기존 디바이스와 같은 포인터를 받아도 Destroy 동안 참조를 유지한다.
 	Microsoft::WRL::ComPtr<ID3D11Device> retainedDevice = device;
 	Destroy();
+	if (m_cudaContext || m_parserHandle || m_decoderHandle ||
+		m_videoContextLock || m_cudaStream || m_D3D11Device)
+	{
+		return false;
+	}
 	ClearError();
 	m_D3D11Device = std::move(retainedDevice);
 	m_contextGate = contextGate;
@@ -195,8 +207,10 @@ bool D3D11NvDecoder_Impl::CreateCudaResources()
 
 	if (!CheckCudaResult(cuCtxPushCurrent(m_cudaContext)))
 	{
-		CheckCudaResult(cuDevicePrimaryCtxRelease(m_cudaDevice));
-		m_cudaContext = nullptr;
+		if (CheckCudaResult(cuDevicePrimaryCtxRelease(m_cudaDevice)))
+		{
+			m_cudaContext = nullptr;
+		}
 		return false;
 	}
 
@@ -260,11 +274,6 @@ bool D3D11NvDecoder_Impl::CreateCudaResources()
 		success = false;
 	}
 
-	if (!success)
-	{
-		Destroy();
-	}
-
 	return success;
 }
 
@@ -301,7 +310,10 @@ bool D3D11NvDecoder_Impl::CreateOutputSlots()
 		return false;
 	}
 
-	DestroyOutputSlots();
+	if (!DestroyOutputSlots())
+	{
+		return false;
+	}
 	m_outputTextureWidth = m_videoFormatDesc.lumaWidth;
 	m_outputTextureHeight = m_videoFormatDesc.lumaHeight;
 
@@ -384,48 +396,53 @@ bool D3D11NvDecoder_Impl::CreateOutputSlots()
 	{
 		m_outputSlots[slot].frame.poolGeneration = m_outputPoolGeneration;
 	}
-	return true;
+	return cudaContext.Close();
 }
 
-void D3D11NvDecoder_Impl::DestroyOutputSlots()
+void D3D11NvDecoder_Impl::WaitForFrameReturns()
 {
-	// 처리 잠금이 새 획득을 막는다. 기다리는 동안 반납 잠금은 풀린다.
+	// 기다리는 동안 잠금을 풀어 다른 스레드의 반납을 허용한다.
+	std::unique_lock<std::mutex> frameLock(m_frameMutex);
+	m_framesReturned.wait(frameLock, [this]
 	{
-		std::unique_lock<std::mutex> frameLock(m_frameMutex);
-		m_framesReturned.wait(frameLock, [this]
+		for (const auto& output : m_outputSlots)
 		{
-			for (const auto& output : m_outputSlots)
+			if (output.referenceCount != 0)
 			{
-				if (output.referenceCount != 0)
-				{
-					return false;
-				}
+				return false;
 			}
-			return true;
-		});
-	}
-	// 생성 순서와 반대로 해제한다.
-	// cuGraphicsUnregisterResource 는 D3D11 리소스를 만지므로 게이트가 필요하다.
-	// 호출자가 게이트를 잡은 상태로 부르면 안 된다(재귀 획득 불가).
-	D3D11ImmediateContextGuard contextGuard(m_contextGate);
-
-	for (uint32_t slot = 0; slot < kMaxOutputSlotCount; ++slot)
-	{
-		if (m_outputSlots[slot].cudaResource)
-		{
-			CheckCudaResult(cuGraphicsUnregisterResource(m_outputSlots[slot].cudaResource));
-			m_outputSlots[slot].cudaResource = nullptr;
 		}
+		return true;
+	});
+}
 
-		m_outputSlots[slot].keyedMutex.Reset();
-
-		m_outputSlots[slot].texture.Reset();
-
-		m_outputSlots[slot].frame = {};
-		m_outputSlots[slot].frame.slot = slot;
+bool D3D11NvDecoder_Impl::DestroyOutputSlots()
+{
+	// 호출자는 처리 경로를 직렬화하고 CUDA 컨텍스트를 활성화한다.
+	WaitForFrameReturns();
+	D3D11ImmediateContextGuard contextGuard(m_contextGate);
+	bool succeeded = true;
+	for (std::uint32_t index = 0; index < kMaxOutputSlotCount; ++index)
+	{
+		auto& output = m_outputSlots[index];
+		if (output.cudaResource)
+		{
+			if (!CheckCudaResult(cuGraphicsUnregisterResource(output.cudaResource), "cuGraphicsUnregisterResource"))
+			{
+				// CUDA 등록이 남은 텍스처는 먼저 해제하지 않는다.
+				succeeded = false;
+				continue;
+			}
+			output.cudaResource = nullptr;
+		}
+		output.frame = {};
+		output.frame.slot = index;
+		output.keyedMutex.Reset();
+		output.texture.Reset();
 	}
 	m_inputSequence = 0;
 	m_outputSequence = 0;
+	return succeeded;
 }
 
 bool D3D11NvDecoder_Impl::CreateBGRAStagingBuffers()
@@ -438,7 +455,10 @@ bool D3D11NvDecoder_Impl::CreateBGRAStagingBuffers()
 		return false;
 	}
 
-	DestroyBGRAStagingBuffers();
+	if (!DestroyBGRAStagingBuffers())
+	{
+		return false;
+	}
 
 	for (uint32_t slot = 0; slot < m_outputSlotCount; ++slot)
 	{
@@ -456,135 +476,133 @@ bool D3D11NvDecoder_Impl::CreateBGRAStagingBuffers()
 		}
 	}
 
-	return true;
+	return cudaContext.Close();
 }
 
-void D3D11NvDecoder_Impl::DestroyBGRAStagingBuffers()
+bool D3D11NvDecoder_Impl::DestroyBGRAStagingBuffers()
 {
-	// 호출자는 이 디코더의 CUDA 컨텍스트를 활성화해야 한다.
+	// 해제 실패한 주소는 후속 정리를 위해 유지한다.
+	bool succeeded = true;
 	for (auto& output : m_outputSlots)
 	{
 		if (output.bgraBuffer)
 		{
-			CheckCudaResult(cuMemFree(output.bgraBuffer), "cuMemFree");
+			if (!CheckCudaResult(cuMemFree(output.bgraBuffer), "cuMemFree"))
+			{
+				succeeded = false;
+				continue;
+			}
 			output.bgraBuffer = 0;
 		}
 		output.bgraPitch = 0;
 	}
+	return succeeded;
 }
 
-void D3D11NvDecoder_Impl::WaitForAllSlotGpuWork()
+bool D3D11NvDecoder_Impl::WaitForGpuWork()
 {
-	// cuEvent 로 모든 프레임이 Idle 상태인지 체크
-	// Decode 중 이라면 cuEventSynchronize 로 대기
-	// 이벤트는 OnPictureDisplay 가 스트림에 기록해 둔다.
-
+	// 이벤트 기록 전에 실패한 작업까지 같은 stream에서 기다린다.
+	if (!m_cudaStream)
+	{
+		return true;
+	}
 	ScopedCudaContext cudaContext(*this);
 	if (!cudaContext.IsActive())
 	{
-		return;
+		return false;
 	}
-
-	for (uint32_t slot = 0; slot < m_outputSlotCount; ++slot)
-	{
-		if (!m_outputSlots[slot].decodeCompleteEvent)
-		{
-			continue;
-		}
-
-		const CUresult result = cuEventQuery(m_outputSlots[slot].decodeCompleteEvent);
-		if (result == CUDA_SUCCESS)
-		{
-			continue;
-		}
-		if (result != CUDA_ERROR_NOT_READY)
-		{
-			CheckCudaResult(result, "cuEventQuery");
-			continue;
-		}
-		CheckCudaResult(cuEventSynchronize(m_outputSlots[slot].decodeCompleteEvent), "cuEventSynchronize");
-	}
+	const bool completed = CheckCudaResult(cuStreamSynchronize(m_cudaStream), "WaitForGpuWork: cuStreamSynchronize");
+	const bool restored = cudaContext.Close();
+	return completed && restored;
 }
 
 void D3D11NvDecoder_Impl::Destroy()
 {
-	// 큐 펌프를 먼저 멈춘다. 이게 살아 있으면 해체 중인 파서로 패킷이 계속 들어온다.
+	// 워커 합류 전에 처리 잠금을 잡지 않는다.
 	StopDecodeThread();
-
 	std::lock_guard<std::mutex> processingLock(m_processingMutex);
-
-	// 소비자가 멈춘 뒤에 큐를 닫는다.
 	m_inputQueue.reset();
-
-	// 파서를 먼저 없애야 이후 콜백이 들어오지 않는다.
+	WaitForFrameReturns();
 	if (m_parserHandle)
 	{
-		CheckCudaResult(cuvidDestroyVideoParser(m_parserHandle));
+		if (!CheckCudaResult(cuvidDestroyVideoParser(m_parserHandle), "cuvidDestroyVideoParser"))
+		{
+			return;
+		}
 		m_parserHandle = nullptr;
 	}
-
 	if (m_cudaContext)
 	{
-		ScopedCudaContext cudaContext(*this);
-		if (cudaContext.IsActive())
 		{
-			// Decode 수행 중인 프레임이 있다면 전부 기다린 후에 해제한다.
-			WaitForAllSlotGpuWork();
-			DestroyOutputSlots();
-			DestroyBGRAStagingBuffers();
-
+			ScopedCudaContext cudaContext(*this);
+			if (!cudaContext.IsActive())
+			{
+				return;
+			}
+			if (!WaitForGpuWork() || !DestroyOutputSlots() || !DestroyBGRAStagingBuffers())
+			{
+				return;
+			}
 			if (m_decoderHandle)
 			{
-				CheckCudaResult(cuvidDestroyDecoder(m_decoderHandle));
+				if (!CheckCudaResult(cuvidDestroyDecoder(m_decoderHandle), "cuvidDestroyDecoder"))
+				{
+					return;
+				}
 				m_decoderHandle = nullptr;
 			}
-
-			for (uint32_t slot = 0; slot < kMaxOutputSlotCount; ++slot)
+			for (auto& output : m_outputSlots)
 			{
-				if (m_outputSlots[slot].decodeCompleteEvent)
+				if (!output.decodeCompleteEvent)
 				{
-					CheckCudaResult(cuEventDestroy(m_outputSlots[slot].decodeCompleteEvent));
-					m_outputSlots[slot].decodeCompleteEvent = nullptr;
+					continue;
 				}
+				if (!CheckCudaResult(cuEventDestroy(output.decodeCompleteEvent), "cuEventDestroy"))
+				{
+					return;
+				}
+				output.decodeCompleteEvent = nullptr;
 			}
-
 			if (m_cudaStream)
 			{
-				CheckCudaResult(cuStreamDestroy(m_cudaStream));
+				if (!CheckCudaResult(cuStreamDestroy(m_cudaStream), "cuStreamDestroy"))
+				{
+					return;
+				}
 				m_cudaStream = nullptr;
 			}
+			if (m_videoContextLock)
+			{
+				if (!CheckCudaResult(cuvidCtxLockDestroy(m_videoContextLock), "cuvidCtxLockDestroy"))
+				{
+					return;
+				}
+				m_videoContextLock = nullptr;
+			}
+			if (!cudaContext.Close())
+			{
+				return;
+			}
 		}
-
-		if (m_videoContextLock)
+		if (!CheckCudaResult(cuDevicePrimaryCtxRelease(m_cudaDevice), "cuDevicePrimaryCtxRelease"))
 		{
-			CheckCudaResult(cuvidCtxLockDestroy(m_videoContextLock));
-			m_videoContextLock = nullptr;
+			return;
 		}
-	}
-
-	if (m_cudaContext)
-	{
-		CheckCudaResult(cuDevicePrimaryCtxRelease(m_cudaDevice));
 		m_cudaContext = nullptr;
 	}
-
 	m_frameCallback = nullptr;
 	m_frameCallbackUserData = nullptr;
 	m_errorCallback = nullptr;
 	m_errorCallbackUserData = nullptr;
 	m_sessionStarted = false;
-
 	m_videoFormatDesc = {};
-	::ZeroMemory(&m_currentVideoFormat, sizeof(m_currentVideoFormat));
+	m_currentVideoFormat = {};
 	m_inputSequence = 0;
 	m_outputSequence = 0;
 	m_outputTextureWidth = 0;
 	m_outputTextureHeight = 0;
 	m_outputSlotCount = 0;
-
-
 	m_D3D11Device.Reset();
-
 	m_contextGate = nullptr;
 }
 
@@ -629,9 +647,10 @@ int32_t D3D11NvDecoder_Impl::ReconfigureForVideoFormat(CUVIDEOFORMAT* videoForma
 	{
 		return kSequenceFailed;
 	}
-	WaitForAllSlotGpuWork();
-	DestroyOutputSlots();
-	DestroyBGRAStagingBuffers();
+	if (!WaitForGpuWork() || !DestroyOutputSlots() || !DestroyBGRAStagingBuffers())
+	{
+		return kSequenceFailed;
+	}
 	VideoFormatDesc updated = m_videoFormatDesc;
 	updated.codedWidth = videoFormat->coded_width;
 	updated.codedHeight = videoFormat->coded_height;
@@ -659,12 +678,10 @@ int32_t D3D11NvDecoder_Impl::ReconfigureForVideoFormat(CUVIDEOFORMAT* videoForma
 	m_videoFormatDesc = updated;
 	if (!CreateOutputSlots() || !CreateBGRAStagingBuffers())
 	{
-		DestroyOutputSlots();
-		DestroyBGRAStagingBuffers();
 		return kSequenceFailed;
 	}
 	m_currentVideoFormat = *videoFormat;
-	return static_cast<std::int32_t>(updated.decodeSurfaceCount);
+	return cudaContext.Close() ? static_cast<std::int32_t>(updated.decodeSurfaceCount) : kSequenceFailed;
 }
 
 // =============================================================================
@@ -997,7 +1014,7 @@ int32_t D3D11NvDecoder_Impl::OnVideoSequence(CUVIDEOFORMAT* videoFormat)
             EnterFaultedState(NvDecErrorCode::ReconfigureFailed);
             return kSequenceFailed;
         }
-        return result;
+        return cudaContext.Close() ? result : kSequenceFailed;
     }
 
 	// 여기 아래서부터는 초기 1회에 대해서 Decoder 를 생성하는 부분이다.
@@ -1056,19 +1073,14 @@ int32_t D3D11NvDecoder_Impl::OnVideoSequence(CUVIDEOFORMAT* videoFormat)
 	// Decode 결과를 저장할 출력 버퍼 생성
 	if (!CreateOutputSlots() || !CreateBGRAStagingBuffers())
 	{
-		DestroyOutputSlots();
-		DestroyBGRAStagingBuffers();
-		CheckCudaResult(cuvidDestroyDecoder(m_decoderHandle));
-		m_decoderHandle = nullptr;
-		m_videoFormatDesc = {};
-		::ZeroMemory(&m_currentVideoFormat, sizeof(m_currentVideoFormat));
+		// 부분 생성 자원은 오류 상태 전환 후 Destroy에서 정리한다.
 		return 0;
 	}
 
 	m_inputSequence = 0;
 	m_outputSequence = 0;
 
-	return decodeSurfaceCount;
+	return cudaContext.Close() ? decodeSurfaceCount : kSequenceFailed;
 }
 
 int32_t D3D11NvDecoder_Impl::OnPictureDecode(CUVIDPICPARAMS* pictureParams)
@@ -1087,203 +1099,175 @@ int32_t D3D11NvDecoder_Impl::OnPictureDecode(CUVIDPICPARAMS* pictureParams)
 		return -1;
 	}
 
-	return CheckCudaResult(cuvidDecodePicture(m_decoderHandle, pictureParams), "cuvidDecodePicture", NvDecErrorCode::DecodeFailed) ? 1 : -1;
+	const bool decoded = CheckCudaResult(cuvidDecodePicture(m_decoderHandle, pictureParams), "cuvidDecodePicture", NvDecErrorCode::DecodeFailed);
+	const bool restored = cudaContext.Close();
+	return decoded && restored ? 1 : 0;
+}
+
+bool D3D11NvDecoder_Impl::CopyDecodedFrameToOutput(
+	std::uint32_t slot, CUdeviceptr decodedFrame, std::size_t sourcePitch)
+{
+	// 호출자는 CUDA 컨텍스트와 NVDEC 입력 프레임을 유지한다.
+	auto& output = m_outputSlots[slot];
+	if (!decodedFrame || !output.cudaResource || !output.bgraBuffer || !output.decodeCompleteEvent)
+	{
+		return CheckHResult(E_UNEXPECTED, "CopyDecodedFrameToOutput: resources", NvDecErrorCode::DisplayFailed);
+	}
+	D3D11ImmediateContextGuard contextGuard(m_contextGate);
+	if (!CheckCudaResult(cuGraphicsMapResources(1, &output.cudaResource, m_cudaStream),
+		"cuGraphicsMapResources", NvDecErrorCode::DisplayFailed))
+	{
+		return false;
+	}
+	// 조기 반환 뒤에도 공통 정리를 수행한다.
+	bool succeeded = [&]() -> bool
+	{
+		CUarray destinationArray = nullptr;
+		if (!CheckCudaResult(cuGraphicsSubResourceGetMappedArray(&destinationArray, output.cudaResource, 0, 0),
+			"cuGraphicsSubResourceGetMappedArray", NvDecErrorCode::DisplayFailed))
+		{
+			return false;
+		}
+		const auto* yPlane = reinterpret_cast<const std::uint8_t*>(decodedFrame);
+		const auto* uvPlane = yPlane + sourcePitch * m_videoFormatDesc.lumaHeight;
+		if (!CheckCudaRuntimeResult(ConvertNV12ToBGRA(yPlane, uvPlane,
+			m_videoFormatDesc.lumaWidth, m_videoFormatDesc.lumaHeight,
+			sourcePitch, reinterpret_cast<uchar4*>(output.bgraBuffer), output.bgraPitch, m_cudaStream),
+			"ConvertNV12ToBGRA"))
+		{
+			return false;
+		}
+		CUDA_MEMCPY2D copy = {};
+		copy.srcMemoryType = CU_MEMORYTYPE_DEVICE;
+		copy.srcDevice = output.bgraBuffer;
+		copy.srcPitch = output.bgraPitch;
+		copy.dstMemoryType = CU_MEMORYTYPE_ARRAY;
+		copy.dstArray = destinationArray;
+		copy.WidthInBytes = static_cast<std::size_t>(m_videoFormatDesc.lumaWidth) * 4;
+		copy.Height = m_videoFormatDesc.lumaHeight;
+		return CheckCudaResult(cuMemcpy2DAsync(&copy, m_cudaStream), "cuMemcpy2DAsync", NvDecErrorCode::DisplayFailed);
+	}();
+	if (!CheckCudaResult(cuGraphicsUnmapResources(1, &output.cudaResource, m_cudaStream),
+		"cuGraphicsUnmapResources", NvDecErrorCode::DisplayFailed))
+	{
+		succeeded = false;
+	}
+	if (succeeded)
+	{
+		if (!CheckCudaResult(cuEventRecord(output.decodeCompleteEvent, m_cudaStream),
+			"cuEventRecord", NvDecErrorCode::DisplayFailed))
+		{
+			succeeded = false;
+		}
+	}
+	// NVDEC 입력 프레임을 돌려주기 전에 커널의 읽기 완료를 확인한다.
+	if (!CheckCudaResult(cuStreamSynchronize(m_cudaStream), "cuStreamSynchronize", NvDecErrorCode::DisplayFailed))
+	{
+		succeeded = false;
+	}
+	return succeeded;
 }
 
 int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo)
 {
-	// Decode 결과를 가져와서 NV12 -> BGRA 변환 후 사전에 등록된 BGRA D3D11Texture2D 에 저장한다.
-	// 이때 NV12 -> BGRA 변환 작업은 VideoProcessor 가 아닌 Cuda Kernel 을 통해 작동한다.
-	if (!m_decoderHandle || !displayInfo)
+	// 출력 선택 → 입력 매핑 → 변환·복사 → 반납 → 게시 순서로 처리한다.
+	if (!m_decoderHandle || !displayInfo || m_outputSlotCount == 0)
 	{
 		return 0;
 	}
-
-
-	ScopedCudaContext cudaContext(*this);
-	if (!cudaContext.IsActive())
-	{
-		return -1;
-	}
-
-	CUVIDPROCPARAMS vidProcParameters = {};
-	vidProcParameters.progressive_frame = displayInfo->progressive_frame;
-	vidProcParameters.top_field_first = displayInfo->top_field_first;
-	vidProcParameters.second_field = displayInfo->repeat_first_field;
-	vidProcParameters.output_stream = m_cudaStream;
-
-	CUdeviceptr srcFrame = 0;   // Decode 결과 NVDEC 내부 프레임 포인터가 저장 되어 있다
-	unsigned int srcPitch = 0;
-	int32_t result = 1;
-	bool mappedVideoFrame = false;
-	bool mappedGraphicsResource = false;
-	bool keyedMutexHeld = false;
-	bool frameReady = false;
-	uint32_t slot = 0;
-	std::uint64_t currentWrite = 0;
-	std::uint64_t currentRead = 0;
-	CUarray cuArrayTexture = nullptr;
-	CUDA_MEMCPY2D copy = {};
-
-	// goto 로 건너뛰는 구간에 생성자가 있는 지역 객체를 둘 수 없다.
-	// 이 함수가 이미 쓰는 mapped* 플래그와 같은 방식으로 게이트도 직접 여닫는다.
-	bool gateEntered = false;
-
-	if (!CheckCudaResult(cuvidCtxLock(m_videoContextLock, 0), "cuvidCtxLock", NvDecErrorCode::DisplayFailed))
-	{
-		return -1;
-	}
-
-	// Decoding 된 프레임 가져오기
-	if (!CheckCudaResult(cuvidMapVideoFrame(m_decoderHandle, displayInfo->picture_index, &srcFrame, &srcPitch, &vidProcParameters), "cuvidMapVideoFrame", NvDecErrorCode::DisplayFailed))
-	{
-		CheckCudaResult(cuvidCtxUnlock(m_videoContextLock, 0), "cuvidCtxUnlock", NvDecErrorCode::DisplayFailed);
-		return -1;
-	}
-	mappedVideoFrame = true;
-
-	// Parse의 처리 잠금 아래에서 미수신 출력 순번을 갱신한다.
-	currentWrite = m_inputSequence;
-	currentRead = m_outputSequence;
-	if (currentWrite - currentRead >= m_outputSlotCount)
+	const std::uint64_t currentWrite = m_inputSequence;
+	if (currentWrite - m_outputSequence >= m_outputSlotCount)
 	{
 		m_outputSequence = currentWrite - m_outputSlotCount + 1;
 	}
-	slot = static_cast<std::uint32_t>(currentWrite & (m_outputSlotCount - 1U));
-
-	// 앱이 아직 이 슬롯을 들고 있으면 덮어쓸 수 없다.
-	// 여기서 덮어쓰면 앱이 렌더링 중인 텍스처가 찢어진다.
-	// 이번 프레임을 버리고 앱에 알린다.
+	const std::uint32_t slot = static_cast<std::uint32_t>(currentWrite & (m_outputSlotCount - 1U));
 	if (IsSlotReferenced(slot))
 	{
-		const bool unmapped = CheckCudaResult(cuvidUnmapVideoFrame(m_decoderHandle, srcFrame), "cuvidUnmapVideoFrame", NvDecErrorCode::DisplayFailed);
-		const bool unlocked = CheckCudaResult(cuvidCtxUnlock(m_videoContextLock, 0), "cuvidCtxUnlock", NvDecErrorCode::DisplayFailed);
-		if (!unmapped || !unlocked)
-		{
-			return 0;
-		}
 		InvokeErrorCallback(NvDecErrorCode::OutputPoolExhausted);
 		return 1;
 	}
-
-	if (m_outputSlots[slot].keyedMutex)
+	ScopedCudaContext cudaContext(*this);
+	if (!cudaContext.IsActive())
 	{
-		const HRESULT acquired = m_outputSlots[slot].keyedMutex->AcquireSync(0, 8);
-		if (acquired != S_OK)
+		return 0;
+	}
+	if (!CheckCudaResult(cuvidCtxLock(m_videoContextLock, 0), "cuvidCtxLock", NvDecErrorCode::DisplayFailed))
+	{
+		return 0;
+	}
+	auto& output = m_outputSlots[slot];
+	CUdeviceptr decodedFrame = 0;
+	unsigned int sourcePitch = 0;
+	bool mappedFrame = false;
+	bool keyedMutexHeld = false;
+	bool outputUnavailable = false;
+	bool succeeded = [&]() -> bool
+	{
+		CUVIDPROCPARAMS parameters = {};
+		parameters.progressive_frame = displayInfo->progressive_frame;
+		parameters.top_field_first = displayInfo->top_field_first;
+		parameters.second_field = displayInfo->repeat_first_field;
+		parameters.output_stream = m_cudaStream;
+		if (!CheckCudaResult(cuvidMapVideoFrame(m_decoderHandle, displayInfo->picture_index,
+			&decodedFrame, &sourcePitch, &parameters), "cuvidMapVideoFrame", NvDecErrorCode::DisplayFailed))
 		{
-			if (acquired == WAIT_TIMEOUT)
-			{
-				InvokeErrorCallback(NvDecErrorCode::OutputPoolExhausted);
-			}
-			else
-			{
-				CheckHResult(FAILED(acquired) ? acquired : E_FAIL, "AcquireSync", NvDecErrorCode::DisplayFailed);
-				result = -1;
-			}
-			goto cleanup;
+			return false;
 		}
-		keyedMutexHeld = true;
-	}
-
-	// 여기부터 cleanup 까지 D3D11 리소스를 CUDA 에 매핑한 상태다.
-	// 커널 실행과 memcpy 는 스트림에 실리는 비동기 명령이라 게이트를 오래 잡지 않는다.
-	gateEntered = (m_contextGate != nullptr) && m_contextGate->Enter();
-
-	// 사전에 등록된 D3D11Texture2D 에 Map
-	if (!CheckCudaResult(cuGraphicsMapResources(1, &m_outputSlots[slot].cudaResource, m_cudaStream), "cuGraphicsMapResources", NvDecErrorCode::DisplayFailed))
+		mappedFrame = true;
+		if (output.keyedMutex)
+		{
+			// 상대 디바이스의 접근권은 D3D11 게이트 밖에서 기다린다.
+			const HRESULT result = output.keyedMutex->AcquireSync(0, 8);
+			if (result == WAIT_TIMEOUT)
+			{
+				outputUnavailable = true;
+				return true;
+			}
+			if (result != S_OK)
+			{
+				return CheckHResult(FAILED(result) ? result : E_FAIL, "AcquireSync", NvDecErrorCode::DisplayFailed);
+			}
+			keyedMutexHeld = true;
+		}
+		return CopyDecodedFrameToOutput(slot, decodedFrame, sourcePitch);
+	}();
+	if (mappedFrame)
 	{
-		result = -1;
-		goto cleanup;
-	}
-	mappedGraphicsResource = true;
-
-	// Decode 결과는 NV12(YUV 4:2:0) 이므로 Cuda Kernel 로 BGRA 로 변환한다.
-	{
-		uint8_t* yPlane = reinterpret_cast<uint8_t*>(srcFrame);
-		uint8_t* uvPlane = yPlane + srcPitch * m_videoFormatDesc.lumaHeight;
-
-
-		ConvertNV12ToBGRA(
-			yPlane,
-			uvPlane,
-			m_videoFormatDesc.lumaWidth,
-			m_videoFormatDesc.lumaHeight,
-			srcPitch,
-			reinterpret_cast<uchar4*>(m_outputSlots[slot].bgraBuffer),
-			static_cast<std::int32_t>(m_outputSlots[slot].bgraPitch),
-			m_cudaStream);
-	}
-
-	// NV12 -> BGRA8 변환이 끝난 후 D3D11 Texture 로 데이터 복사
-	if (!CheckCudaResult(cuGraphicsSubResourceGetMappedArray(&cuArrayTexture, m_outputSlots[slot].cudaResource, 0, 0), "cuGraphicsSubResourceGetMappedArray", NvDecErrorCode::DisplayFailed))
-	{
-		result = -1;
-		goto cleanup;
-	}
-
-	// Device to Device 로의 복사가 수행되어 매우 빠르다.
-	copy.srcMemoryType = CU_MEMORYTYPE_DEVICE;
-	copy.srcDevice = m_outputSlots[slot].bgraBuffer;
-	copy.srcPitch = m_outputSlots[slot].bgraPitch;
-	copy.dstMemoryType = CU_MEMORYTYPE_ARRAY;
-	copy.dstArray = cuArrayTexture;
-	copy.WidthInBytes = m_videoFormatDesc.lumaWidth * 4;
-	copy.Height = m_videoFormatDesc.lumaHeight;
-
-	if (!CheckCudaResult(cuMemcpy2DAsync(&copy, m_cudaStream), "cuMemcpy2DAsync", NvDecErrorCode::DisplayFailed))
-	{
-		result = -1;
-		goto cleanup;
-	}
-
-	frameReady = true;
-
-cleanup:
-	if (mappedGraphicsResource && !CheckCudaResult(cuGraphicsUnmapResources(1, &m_outputSlots[slot].cudaResource, m_cudaStream), "cuGraphicsUnmapResources", NvDecErrorCode::DisplayFailed))
-	{
-		result = -1;
-	}
-
-	// The event covers Unmap as well as the CUDA copy. A keyed producer must
-	// finish GPU access before handing ownership to the other D3D11 device.
-	if (frameReady && result > 0 && !CheckCudaResult(cuEventRecord(m_outputSlots[slot].decodeCompleteEvent, m_cudaStream), "cuEventRecord", NvDecErrorCode::DisplayFailed))
-	{
-		result = -1;
+		if (!CheckCudaResult(cuvidUnmapVideoFrame(m_decoderHandle, decodedFrame),
+			"cuvidUnmapVideoFrame", NvDecErrorCode::DisplayFailed))
+		{
+			succeeded = false;
+		}
 	}
 	if (keyedMutexHeld)
 	{
-		if (!CheckCudaResult(cuStreamSynchronize(m_cudaStream), "cuStreamSynchronize", NvDecErrorCode::DisplayFailed))
+		const HRESULT result = output.keyedMutex->ReleaseSync(0);
+		if (result != S_OK)
 		{
-			result = -1;
-		}
-		const HRESULT released = m_outputSlots[slot].keyedMutex->ReleaseSync(0);
-		if (!CheckHResult(released == S_OK ? S_OK : (FAILED(released) ? released : E_FAIL), "ReleaseSync", NvDecErrorCode::DisplayFailed))
-		{
-			result = -1;
+			CheckHResult(FAILED(result) ? result : E_FAIL, "ReleaseSync", NvDecErrorCode::DisplayFailed);
+			succeeded = false;
 		}
 	}
-
-	if (mappedVideoFrame && !CheckCudaResult(cuvidUnmapVideoFrame(m_decoderHandle, srcFrame), "cuvidUnmapVideoFrame", NvDecErrorCode::DisplayFailed))
-	{
-		result = -1;
-	}
-
 	if (!CheckCudaResult(cuvidCtxUnlock(m_videoContextLock, 0), "cuvidCtxUnlock", NvDecErrorCode::DisplayFailed))
 	{
-		result = -1;
+		succeeded = false;
 	}
-
-	if (gateEntered)
+	if (!cudaContext.Close())
 	{
-		m_contextGate->Leave();
+		succeeded = false;
 	}
-
-	if (frameReady && result > 0)
+	if (!succeeded)
 	{
-		m_outputSlots[slot].frame.timestamp = displayInfo->timestamp;
-		++m_inputSequence;
+		return 0;
 	}
-	return result;
+	if (outputUnavailable)
+	{
+		InvokeErrorCallback(NvDecErrorCode::OutputPoolExhausted);
+		return 1;
+	}
+	output.frame.timestamp = displayInfo->timestamp;
+	++m_inputSequence;
+	return 1;
 }
 
 // =============================================================================
@@ -1337,6 +1321,10 @@ D3D11NvDecoder_Impl::Frame* D3D11NvDecoder_Impl::AcquireFrame()
 				ready = CheckCudaResult(cuEventSynchronize(output.decodeCompleteEvent),
 					"cuEventSynchronize", NvDecErrorCode::DisplayFailed);
 			}
+		}
+		if (!cudaContext.Close())
+		{
+			ready = false;
 		}
 	}
 	if (!ready)
@@ -1555,6 +1543,24 @@ bool D3D11NvDecoder_Impl::CheckCudaResult(
 	error.sourceFile = location.file_name();
 	error.sourceLine = location.line();
 
+	RecordError(error);
+	return false;
+}
+
+bool D3D11NvDecoder_Impl::CheckCudaRuntimeResult(
+	cudaError_t result, const char* operation, NvDecErrorCode code, std::source_location location)
+{
+	// Runtime 원본 값을 Driver 오류와 구분해 보관한다.
+	if (result == cudaSuccess)
+	{
+		return true;
+	}
+	NvDecErrorInfo error = {};
+	error.code = code;
+	error.cudaRuntimeResult = static_cast<std::int32_t>(result);
+	error.operation = operation ? operation : location.function_name();
+	error.sourceFile = location.file_name();
+	error.sourceLine = location.line();
 	RecordError(error);
 	return false;
 }

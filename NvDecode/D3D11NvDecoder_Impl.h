@@ -11,12 +11,16 @@
 #include "D3D11NvDecoder.h"
 #include "NvDecConfig.h"
 
+#include <array> // for std::array
+#include <cstddef> // for std::size_t
+#include <memory> // for std::unique_ptr
+#include <d3d11.h>
+#include <dxgi.h>
+#include <wrl/client.h>
+
 #include <mutex> // for std::mutex
 #include <source_location> // for std::source_location
 
-struct ID3D11Texture2D;
-struct ID3D11Device;
-struct ID3D11DeviceContext;
 class ID3D11ImmediateContextGate;
 class DecodePacketQueue;
 class DecodeThread;
@@ -51,7 +55,7 @@ public:
 	// =====================================================================
 	// 생성 / 소멸
 	// =====================================================================
-	D3D11NvDecoder_Impl() = default;
+	D3D11NvDecoder_Impl();
 	~D3D11NvDecoder_Impl();
 
 	D3D11NvDecoder_Impl(const D3D11NvDecoder_Impl&) = delete;
@@ -121,8 +125,7 @@ private:
 	bool CreateBGRAStagingBuffers();
 	void DestroyBGRAStagingBuffers();
 
-	bool CreateInputQueue(size_t depth, size_t bufferSize);
-	void DestroyInputQueue();
+	bool CreateInputQueue(std::size_t depth, std::size_t bufferSize);
 
 	void WaitForAllSlotGpuWork();
 
@@ -168,11 +171,21 @@ private:
 	static constexpr uint32_t kMaxOutputSlotCount = 32;
 	static constexpr uint32_t kMinOutputSlotCount = 2;
 
+	struct DecodeOutputSlot
+	{
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> texture; // BGRA 출력 텍스처 소유
+		Microsoft::WRL::ComPtr<IDXGIKeyedMutex> keyedMutex; // 공유 텍스처 접근권 동기화
+		CUgraphicsResource cudaResource = nullptr; // 텍스처의 CUDA interop 등록
+		CUevent decodeCompleteEvent = nullptr; // 변환·복사 완료 이벤트
+		CUdeviceptr bgraBuffer = 0; // BGRA 변환 결과 저장 메모리
+		std::size_t bgraPitch = 0; // 해당 버퍼의 실제 행 간격
+		Frame frame = {}; // 텍스처를 빌려주는 프레임 정보
+	};
+
 	// =====================================================================
 	// 초기화 시점에 정해지고 이후 바뀌지 않는 것들
 	// =====================================================================
-	ID3D11Device* m_D3D11Device = nullptr;
-	ID3D11DeviceContext* m_D3D11Context = nullptr;
+	Microsoft::WRL::ComPtr<ID3D11Device> m_D3D11Device;
 	ID3D11ImmediateContextGate* m_contextGate = nullptr;
 
 	CUdevice m_cudaDevice = 0;
@@ -190,15 +203,8 @@ private:
 	// 출력 슬롯 리소스
 	// =====================================================================
 	uint32_t m_outputSlotCount = 0;
-	CUevent m_decodeCompleteEvents[kMaxOutputSlotCount] = {};
-	ID3D11Texture2D* m_outputTextures[kMaxOutputSlotCount] = {};
-	IDXGIKeyedMutex* m_outputKeyedMutexes[kMaxOutputSlotCount] = {};
 	uint64_t m_outputPoolGeneration = 0;
-	CUgraphicsResource m_cudaOutputResources[kMaxOutputSlotCount] = {};
-	CUdeviceptr m_bgraStagingBuffers[kMaxOutputSlotCount] = {};
-	Frame m_outputFrames[kMaxOutputSlotCount] = {};
-
-	size_t m_bgraStagingPitch = 0;
+	std::array<DecodeOutputSlot, kMaxOutputSlotCount> m_outputSlots = {};
 
 	uint32_t m_outputTextureWidth = 0;
 	uint32_t m_outputTextureHeight = 0;
@@ -212,12 +218,10 @@ private:
 	// 디코드 스레드 / 콜백
 	// =====================================================================
 
-	// 큐 펌프. 앱이 StartDecodeThread 를 부를 때만 생성된다.
-	// 직접 Parse / AcquireFrame 을 돌리는 앱에서는 nullptr 로 남는다.
-	DecodeThread* m_decodeThread = nullptr;
-
-	// 유입 큐. 소비자가 이 디코더 하나뿐이라 디코더가 소유한다.
-	DecodePacketQueue* m_inputQueue = nullptr;
+	// 워커보다 오래 살아 있어야 하므로 먼저 선언한다.
+	std::unique_ptr<DecodePacketQueue> m_inputQueue;
+	// 직접 Parse하는 경우에는 생성하지 않는다.
+	std::unique_ptr<DecodeThread> m_decodeThread;
 
 	// StartDecodeThread 이전에 SetFrameCallback 이 불릴 수 있다.
 	D3D11NvDecoder::FrameCallback m_frameCallback = nullptr;

@@ -13,8 +13,7 @@
 #include <dxgiformat.h>
 
 #include "../Nvidia Video Codec SDK/Interface/nvEncodeAPI.h"
-#include "NvEncConfig.h"
-#include "NvEncPacket.h"
+#include "NvEncTypes.h"
 
 #include <memory> // for std::unique_ptr
 #include <atomic> // for std::atomic
@@ -29,41 +28,13 @@ struct IDXGIKeyedMutex;
 class ID3D11ImmediateContextGate;
 class D3D11VideoProcessorNV12;
 class EncodeCompletionThread;
-class EncodeFrameQueue;
+class EncodeFrameMailbox;
 class EncodeThread;
-
-struct NvEncPendingFrame
-{
-	std::uint64_t frameId = 0;
-	bool submitted = false;
-};
-
-// 한 번의 인코딩 제출에 사용하는 자원
-// NVENC 핸들과 이벤트는 세션이 살아 있을 때 Impl 에서 명시적 해제
-struct NvEncSlot
-{
-	Microsoft::WRL::ComPtr<ID3D11Texture2D> bgraTexture;
-	Microsoft::WRL::ComPtr<ID3D11Texture2D> nv12Texture;
-
-	NV_ENC_REGISTERED_PTR registeredResource = nullptr;
-	NV_ENC_INPUT_PTR mappedInput = nullptr;
-	NV_ENC_OUTPUT_PTR bitstream = nullptr;
-
-	HANDLE completionEvent = nullptr;
-	NvEncPendingFrame pending = {};
-};
-
-// 공유 텍스처를 인코딩 디바이스에서 연 결과
-struct NvEncSharedInput
-{
-	Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
-	Microsoft::WRL::ComPtr<IDXGIKeyedMutex> mutex;
-};
 
 class D3D11NvEncoder_Impl
 {
-friend class EncodeCompletionThread;
-friend class EncodeThread;
+	friend class EncodeCompletionThread;
+	friend class EncodeThread;
 
 public:
 	using EncodedPacketCallback = void (*)(const NvEncPacket& packet, void* userData);
@@ -89,7 +60,6 @@ public:
 	bool RegisterSharedInputPool(const HANDLE* sharedHandles, std::uint32_t count);
 
 	// 인코드 스레드 제어
-
 	bool StartEncodeThread();
 	void StopEncodeThread();
 
@@ -113,98 +83,106 @@ public:
 	NvEncErrorInfo GetLastErrorInfo() const;
 
 private:
-	void UnregisterSharedInputPool();
-	HRESULT StageFrameFromSharedSlot(std::uint32_t sourceSlot, std::uint32_t encodeSlot);
-	void HandleSharedInputFailure(HRESULT hr);
-	bool SubmitFrame(std::uint32_t encodeSlot, std::uint64_t frameId);
-	bool IsInitialized() const noexcept;
-	bool CanSubmitFrame() const;
+	struct PendingFrame
+	{
+		std::uint64_t frameId = 0;
+		bool submitted = false;
+	};
 
-	bool WaitForInputSlot();
+	// 한 번의 인코딩 제출에 사용하는 자원
+	// NVENC 핸들과 이벤트는 세션이 살아 있을 때 Impl 에서 명시적 해제
+	struct EncodeSlot
+	{
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> bgraTexture;
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> nv12Texture;
 
-	// 입력을 차단하고 대기자를 깨운다. 스레드 합류는 수행하지 않는다.
-	void CloseInput();
+		NV_ENC_REGISTERED_PTR registeredResource = nullptr;
+		NV_ENC_INPUT_PTR mappedInput = nullptr;
+		NV_ENC_OUTPUT_PTR bitstream = nullptr;
 
-	// --- 초기화 / 리소스 생성 ---
+		HANDLE completionEvent = nullptr;
+		PendingFrame pending = {};
+	};
+
+	// 공유 텍스처를 인코딩 디바이스에서 연 결과
+	struct SharedInput
+	{
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+		Microsoft::WRL::ComPtr<IDXGIKeyedMutex> mutex;
+	};
+
+private:
+	// 초기화와 자원 생성
+	bool ValidateInitializeArguments(ID3D11Device* device, const NvEncConfig& config);
+	// 호출자가 context gate를 보유한다. 내부에서 다시 획득하지 않는다.
+	bool CreateEncoderResources();
 	bool LoadNvEncApi();
 	bool OpenEncodeSession();
-
-	// 게이트를 획득한 상태에서 호출된다. 내부에서 게이트를 다시 잡아서는 안 된다.
-	bool CreateEncoderResources();
-	// 워커 합류 후 호출자가 게이트를 보유하고 호출한다.
-	void DestroyEncoderResources();
-
-	// 초기화 설정을 NVENC 구조체에 적용한다.
+	bool InitializeEncoder();
 	void ApplyInitOnlyConfig(const NvEncConfig& config);
 	void ApplyRateControlConfig(const NvEncConfig& config);
-
-	bool InitializeEncoder();
-	void DestroyEncoder();
-
-	bool CreateEncodeSlots();
-	void DestroyEncodeSlots();
-
+	std::int32_t GetCapabilityValue(GUID guidCodec, NV_ENC_CAPS capsToQuery);
 	bool CreateBGRAToNV12Converter();
-	void DestroyBGRAToNV12Converter();
-
+	bool CreateEncodeTextureViews();
+	// 초기화 중 호출자가 context gate를 보유한다.
+	bool CreateSlotResources(EncodeSlot& slot);
+	// 초기화 중 호출자가 context gate를 보유한다.
+	bool CreateCompletionEvent(HANDLE& event);
 	bool CreateEncodeCompletionThread();
-	void DestroyEncodeCompletionThread();
 
-	bool CreateInputQueue();
-	void DestroyInputQueue();
-
-	// --- 인코드 파이프라인 ---
+	// 입력 준비와 제출
+	bool IsInitialized() const noexcept;
+	bool CanSubmitFrame() const;
+	bool WaitForInputSlot();
+	HRESULT StageFrameFromSharedSlot(std::uint32_t sourceSlot, std::uint32_t encodeSlot);
+	bool SubmitFrame(std::uint32_t encodeSlot, std::uint64_t frameId);
 	bool MapInputResource(std::uint32_t slot);
-	bool UnmapInputResource(std::uint32_t slot);
-
 	bool EncodePicture(std::uint32_t slot);
+	std::uint32_t GetInputSlotIndex() const noexcept;
+
+	// 출력 대기와 회수
+	bool WaitForOutput();
+	bool ProcessEncodeCompletion(HANDLE stopEvent);
 	HRESULT WaitForEncodeCompletion(std::uint32_t slot, HANDLE stopEvent);
 	HRESULT WaitForDeviceEvent(HANDLE event, HANDLE stopEvent, std::uint32_t timeoutMilliseconds) const;
 	bool ReadEncodedBitstream(std::uint32_t slot, NvEncPacket& packet);
-	// 제출 워커 종료 후, 완료 워커가 살아 있는 상태에서 호출한다.
-	bool DrainEncoder();
-
-	// 가장 오래된 제출 프레임 하나를 끝낸다 — 완료 대기, 비트스트림 회수,
-	// 입력 리소스 unmap, 슬롯 반납까지. 완료 스레드가 호출한다.
-	bool ProcessEncodeCompletion(HANDLE stopEvent);
-	bool WaitForOutput();
-	void RequestCompletionStop();
+	bool UnmapInputResource(std::uint32_t slot);
 	void ClearPendingFrame(std::uint32_t slot);
-
-	// 초기화·종료 중 호출자가 context gate를 보유한다.
-	bool CreateSlotResources(NvEncSlot& slot);
-	void ReleaseSlotNvEncResources(NvEncSlot& slot);
-
-	bool CreateCompletionEvent(HANDLE& event);
-	void DestroyCompletionEvent(HANDLE& event);
-
-	// --- 오류 / 콜백 통지 ---
-	void EnterFaultedState(NvEncErrorCode errorCode, HRESULT detail = E_FAIL);
-	void InvokeEncodedPacketCallback(const NvEncPacket& packet);
-	void InvokeErrorCallback(NvEncErrorCode errorCode);
-
-	// --- 조회 ---
-	std::uint32_t GetInputSlotIndex() const noexcept;
 	std::uint32_t GetOutputSlotIndex() const noexcept;
 	HANDLE GetCompletionEvent(std::uint32_t slot) const noexcept;
 
-	std::int32_t GetCapabilityValue(GUID guidCodec, NV_ENC_CAPS capsToQuery);
+	// 종료와 자원 해제
+	// 입력을 차단하고 대기자를 깨운다. 워커 합류는 수행하지 않는다.
+	void CloseInput();
+	// 제출 워커 종료 후, 완료 워커가 살아 있는 상태에서 호출한다.
+	bool DrainEncoder();
+	void RequestCompletionStop();
+	void DestroyEncodeCompletionThread();
+	// 워커 합류 후 호출자가 context gate를 보유한다.
+	void DestroyEncoderResources();
+	// 세션이 살아 있고 context gate를 보유한 상태에서 호출한다.
+	void ReleaseSlotNvEncResources(EncodeSlot& slot);
+	void DestroyCompletionEvent(HANDLE& event);
+	void DestroyEncoder();
+	void DestroyBGRAToNV12Converter();
+	void DestroyEncodeSlots();
+	void UnregisterSharedInputPool();
 
-private:
+	// 오류 기록과 콜백
+	void HandleSharedInputFailure(HRESULT hr);
 	void ClearError();
 	void RecordError(const NvEncErrorInfo& error);
-
 	bool CheckHResult(
 		HRESULT result,
 		const char* operation,
 		NvEncErrorCode code = NvEncErrorCode::EncoderFaulted);
-
 	bool CheckNvEncodeApi(
 		NVENCSTATUS result,
 		const char* operation,
 		NvEncErrorCode code = NvEncErrorCode::EncoderFaulted);
-
-	bool ValidateInitializeArguments(ID3D11Device* device, const NvEncConfig& config);
+	void EnterFaultedState(NvEncErrorCode errorCode, HRESULT detail = E_FAIL);
+	void InvokeEncodedPacketCallback(const NvEncPacket& packet);
+	void InvokeErrorCallback(NvEncErrorCode errorCode);
 
 private:
 	// 초기화 시점에 정해지고 이후 바뀌지 않는 것들
@@ -224,8 +202,8 @@ private:
 	// 슬롯 리소스
 	std::unique_ptr<D3D11VideoProcessorNV12> m_converter;
 
-	std::unique_ptr<NvEncSlot[]> m_slots;
-	std::unique_ptr<NvEncSharedInput[]> m_sharedInputs;
+	std::unique_ptr<EncodeSlot[]> m_slots;
+	std::unique_ptr<SharedInput[]> m_sharedInputs;
 
 	// 완료 워커가 재사용하며, 출력 콜백 동안 바이트를 빌려준다.
 	std::vector<std::uint8_t> m_outputBytes;
@@ -237,18 +215,15 @@ private:
 
 	std::unique_ptr<EncodeCompletionThread> m_encodeCompletionThread;
 
-	// 큐 펌프. 앱이 StartEncodeThread 를 부를 때만 생성된다.
+	// 입력 제출 워커. 앱이 StartEncodeThread 를 부를 때만 생성된다.
 	std::unique_ptr<EncodeThread> m_encodeThread;
 
-	// 유입 큐. 소비자가 이 인코더 하나뿐이라 인코더가 소유한다.
-	std::unique_ptr<EncodeFrameQueue> m_inputQueue;
+	// 입력 메일박스. 소비자가 이 인코더 하나뿐이라 인코더가 소유한다.
+	std::unique_ptr<EncodeFrameMailbox> m_inputMailbox;
 
-	// 투입 측 — 엔코드 스레드가 쓴다
 	std::uint64_t m_timestamp = 0;
-	std::uint32_t m_inputSequence = 0;
-
-	// 완료 측 — 완료 스레드가 쓴다
-	std::uint32_t m_outputSequence = 0;
+	std::uint32_t m_inputSequence = 0; // 엔코드 스레드가 사용
+	std::uint32_t m_outputSequence = 0;	// 완료 스레드가 사용
 
 	// pending 슬롯과 개수는 같은 mutex로 보호한다. 콜백·드라이버 호출은 락 밖에서 수행한다.
 	std::uint32_t m_pendingFrameCount = 0;

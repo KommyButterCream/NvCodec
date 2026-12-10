@@ -1,15 +1,17 @@
 ﻿#include "pch.h"
-#include "EncodeFrameQueue.h"
+
+#include "EncodeFrameMailbox.h"
+
 #include <mutex> // for std::lock_guard, std::unique_lock, std::mutex
 
-EncodeFrameQueue::~EncodeFrameQueue()
+EncodeFrameMailbox::~EncodeFrameMailbox()
 {
     Shutdown();
 
     ReleaseReadFrame();
 }
 
-bool EncodeFrameQueue::Initialize(ReleaseFrameCallback callback, void* userData)
+bool EncodeFrameMailbox::Initialize(ReleaseFrameCallback callback, void* userData)
 {
     if (!callback)
     {
@@ -29,7 +31,7 @@ bool EncodeFrameQueue::Initialize(ReleaseFrameCallback callback, void* userData)
     return true;
 }
 
-void EncodeFrameQueue::Shutdown()
+void EncodeFrameMailbox::Shutdown()
 {
     InputFrame released = {};
 
@@ -48,19 +50,22 @@ void EncodeFrameQueue::Shutdown()
         // 처리 중인 held 프레임은 제출 워커가 사용을 끝낸 뒤 반납한다.
     }
 
-    m_queueCondition.notify_all();
+    m_inputCondition.notify_all();
 
     ReleaseInputFrame(released);
 }
 
-bool EncodeFrameQueue::EnqueueFrame(const InputFrame& frame)
+bool EncodeFrameMailbox::PostFrame(const InputFrame& frame)
 {
     if (frame.sourceSlotId < 0 || frame.inputToken == 0)
     {
+        // 토큰 == 0 은 초기화 되지 않은 값으로 사용하므로
+        // 0이 들어온 경우 잘못된 값으로 처리한다.
         return false;
     }
 
     InputFrame released = {};
+
     {
         std::lock_guard<std::mutex> lock(m_mutex);
 
@@ -69,23 +74,31 @@ bool EncodeFrameQueue::EnqueueFrame(const InputFrame& frame)
             return false;
         }
 
+        // 이미 pending 을 보유 중인 경우
+        // 기존 pending 은 Release 를 위해 released 에 보관하고
+        // 신규 frame 을 pending 으로 가지고 있도록 처리한다.
+        // 더블 버퍼링을 하는 것 처럼 처리한다고 생각하면 된다.
         if (m_hasPendingFrame)
         {
             released = m_pendingFrame;
         }
-
+       
+        // pending 을 최신 프레임으로 업데이트
         m_pendingFrame = frame;
         m_hasPendingFrame = true;
     }
 
-    m_queueCondition.notify_one();
+    // 대기중인 스레드에게 처리할 항목이 하나 발생됨을 알림.
+    m_inputCondition.notify_one();
 
+    // Old Pending Frame 은 여기서 반환.
     ReleaseInputFrame(released);
 
+    // 입력 접수 성공 여부 반환
     return true;
 }
 
-EncodeFrameQueue::InputFrame* EncodeFrameQueue::AcquireReadFrame()
+EncodeFrameMailbox::InputFrame* EncodeFrameMailbox::AcquireReadFrame()
 {
     std::unique_lock<std::mutex> lock(m_mutex);
 
@@ -94,7 +107,8 @@ EncodeFrameQueue::InputFrame* EncodeFrameQueue::AcquireReadFrame()
         return nullptr;
     }
 
-    m_queueCondition.wait(lock, [this] 
+    // 처리할 항목이 발생될 때 까지 대기한다.
+    m_inputCondition.wait(lock, [this] 
         {
             return !m_running || m_hasPendingFrame; 
         });
@@ -104,19 +118,24 @@ EncodeFrameQueue::InputFrame* EncodeFrameQueue::AcquireReadFrame()
         return nullptr;
     }
 
+    // PostFrame 에서 업데이트된 pending 항목을 held 로 옮기고
+    // 기존 pending 을 비운다.
     m_heldFrame = m_pendingFrame;
     m_pendingFrame = {};
 
+    // pending 항목이 없고 held 가 하나 있음을 알리는 플래그 설정
     m_hasPendingFrame = false;
     m_hasHeldFrame = true;
 
+    // pending -> held 로 넘겨받은 경우 해당 held 주소를 넘긴다.
     return &m_heldFrame;
 }
 
-void EncodeFrameQueue::ReleaseReadFrame()
+void EncodeFrameMailbox::ReleaseReadFrame()
 {
     InputFrame released = {};
 
+    // held를 비우고 반납 콜백 호출
     {
         std::lock_guard<std::mutex> lock(m_mutex);
 
@@ -128,18 +147,20 @@ void EncodeFrameQueue::ReleaseReadFrame()
         }
     }
 
+    // held Frame 은 여기서 반환.
     ReleaseInputFrame(released);
 }
 
-bool EncodeFrameQueue::IsRunning() const
+bool EncodeFrameMailbox::IsRunning() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_running;
 }
 
-void EncodeFrameQueue::ReleaseInputFrame(const InputFrame& frame)
+void EncodeFrameMailbox::ReleaseInputFrame(const InputFrame& frame)
 {
-    // 콜백은 세션 동안 고정되며 모든 호출은 큐 락 밖에서 수행한다.
+    // 콜백은 세션 동안 고정되며 모든 호출은 메일박스 잠금 밖에서 수행한다.
+    // 등록된 콜백을 호출하면서 token 반납 및 외부 Shared Texture 반납 처리 수행.
     if (frame.inputToken != 0 && m_releaseCallback)
     {
         m_releaseCallback(frame, m_releaseCallbackUserData);

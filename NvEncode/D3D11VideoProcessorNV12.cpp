@@ -9,9 +9,7 @@
 #include <utility> // for std::move
 
 
-D3D11VideoProcessorNV12::D3D11VideoProcessorNV12()
-{
-}
+D3D11VideoProcessorNV12::D3D11VideoProcessorNV12() = default;
 
 D3D11VideoProcessorNV12::~D3D11VideoProcessorNV12()
 {
@@ -93,8 +91,6 @@ HRESULT D3D11VideoProcessorNV12::Initialize(
 	colorSpace.YCbCr_xvYCC = 0;    // 0 : 기존 YCbCr, 1 : 확장된 YCbCr(xvYCC)
 	colorSpace.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
 
-	// 게이트는 호출자(D3D11NvEncoder_Impl::Initialize)가 이미 잡고 있다.
-	// 여기서 다시 잡으면 게이트가 재귀 불가라 데드락이다.
 	m_videoContext->VideoProcessorSetStreamColorSpace(m_processor.Get(), 0, &colorSpace);
 	m_videoContext->VideoProcessorSetOutputColorSpace(m_processor.Get(), &colorSpace);
 
@@ -110,17 +106,19 @@ HRESULT D3D11VideoProcessorNV12::Initialize(
 	return S_OK;
 }
 
-HRESULT D3D11VideoProcessorNV12::SetSlotTextures(
+HRESULT D3D11VideoProcessorNV12::CreateTextureViews(
 	std::uint32_t slot,
-	ID3D11Texture2D* input,
-	ID3D11Texture2D* output)
+	ID3D11Texture2D* inputBGRA,
+	ID3D11Texture2D* outputNV12)
 {
+	// 외부의 BGRA, NV12 D3D11 Texture2D 를 입력받아
+	// BGRA -> NV12 변환을 하기 위한 View 를 생성한다.
 	if (!m_videoDevice || !m_videoProcessorEnum || !m_views)
 	{
 		return E_UNEXPECTED;
 	}
 
-	if (slot >= m_slotCount || !input || !output)
+	if (slot >= m_slotCount || !inputBGRA || !outputNV12)
 	{
 		return E_INVALIDARG;
 	}
@@ -134,7 +132,7 @@ HRESULT D3D11VideoProcessorNV12::SetSlotTextures(
 	inputDesc.Texture2D.ArraySlice = 0;
 
 	HRESULT hr = m_videoDevice->CreateVideoProcessorInputView(
-		input,
+		inputBGRA,
 		m_videoProcessorEnum.Get(),
 		&inputDesc,
 		views.input.GetAddressOf());
@@ -150,7 +148,7 @@ HRESULT D3D11VideoProcessorNV12::SetSlotTextures(
 	outputDesc.Texture2D.MipSlice = 0;
 
 	hr = m_videoDevice->CreateVideoProcessorOutputView(
-		output,
+		outputNV12,
 		m_videoProcessorEnum.Get(),
 		&outputDesc,
 		views.output.GetAddressOf());
@@ -165,11 +163,10 @@ HRESULT D3D11VideoProcessorNV12::SetSlotTextures(
 	return S_OK;
 }
 
-HRESULT D3D11VideoProcessorNV12::Convert(std::uint32_t slot)
+HRESULT D3D11VideoProcessorNV12::ConvertBGRAtoNV12(std::uint32_t slot)
 {
 	// BGRA -> NV12 변환 수행
-	// 사용자로 부터 입력받은 Index 의 Input View 를 Output View 에 변환 한다.
-
+	// 사용자로 부터 입력받은 Index 의 Input View 를 Output View 로 변환 한다.
 	if (!m_videoContext || !m_processor || !m_views)
 	{
 		return E_UNEXPECTED;
@@ -190,7 +187,6 @@ HRESULT D3D11VideoProcessorNV12::Convert(std::uint32_t slot)
 	D3D11_VIDEO_PROCESSOR_STREAM stream = {};
 	stream.Enable = TRUE;
 	stream.pInputSurface = views.input.Get();
-
 
 	D3D11ImmediateContextGuard contextGuard(m_contextGate);
 

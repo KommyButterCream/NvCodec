@@ -13,3 +13,4 @@ obj/
 *.bak
 /docs/
 /tools/
+/NvEncodeBench/

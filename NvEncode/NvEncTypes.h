@@ -2,6 +2,20 @@
 
 #include <cstdint> // for std::int32_t, std::int64_t, std::uint16_t, std::uint32_t, std::uint64_t, std::uint8_t
 
+// 저지연 H.264 High / CBR 설정이다. 변경하려면 종료 후 재초기화한다.
+struct NvEncConfig
+{
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+
+    std::uint32_t encodeSlotCount = 4;     // 최소 2이며 2의 거듭제곱이어야 한다.
+    std::uint32_t frameRateNumerator = 60;
+    std::uint32_t frameRateDenominator = 1;
+    std::uint32_t averageBitrateBps = 5'000'000;
+
+    std::uint32_t gopLengthFrames = 60;   // 주기적 IDR 간격이다. 즉시 요청은 RequestKeyFrame을 사용한다
+};
+
 // 공유 입력을 식별하는 정보다. 이 구조체 자체는 텍스처나 사용권을 소유하지 않는다.
 // 호스트는 제출 전에 inputToken에 대응하는 캡처 사용권을 보관한다.
 // 접수 성공 시 반납 콜백에서, 접수 실패 시 호스트가 직접 사용권을 반납한다.
@@ -39,7 +53,7 @@ enum class NvEncErrorCode : std::uint32_t
 {
 	None = 0,
 	OutputReadFailed,   // 비트스트림 회수 실패
-	OutputTimeout,      // completion event 미신호. NVENC 가 슬롯을 잡고 있어 복구 불가
+	OutputTimeout,      // 출력 회수 또는 완료 이벤트 대기 시간 초과
 	OutputUnmapFailed,  // Input Resource Unmap 실패. 매핑이 누적되므로 복구 불가
 	SlotRingCorrupted,  // pending 프레임 링 상태 불일치
 	EncoderFaulted,     // 제출·대기·종료 등 파이프라인 오류
@@ -54,6 +68,6 @@ struct NvEncErrorInfo
 	std::int32_t nativeHResult = 0;
 	std::uint32_t nvencStatus = 0;
 
-	// DLL 내부 문자열 리터럴이다. 수정·해제하지 않으며 DLL 언로드 후 사용하지 않는다.
+	// DLL 내부 문자열 리터럴. 수정·해제하지 않으며 DLL 언로드 후 사용하지 않는다.
 	const char* operation = nullptr;
 };

@@ -1,4 +1,5 @@
 ﻿#include "pch.h"
+
 #include "EncodeCompletionThread.h"
 #include "D3D11NvEncoder_Impl.h"
 
@@ -46,6 +47,8 @@ void EncodeCompletionThread::Run()
 {
     while (!IsStopRequested() && m_encoder->WaitForOutput())
     {
+        // NvEnc 인코딩 완료 이벤트를 대기하고 인코딩 결과 비트스트림을
+        // NvEncPacket 로 wrapping 해서 등록된 callback 을 호출한다.
         if (!m_encoder->ProcessEncodeCompletion(GetStopEvent()))
         {
             break;

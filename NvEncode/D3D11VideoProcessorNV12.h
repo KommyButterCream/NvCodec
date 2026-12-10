@@ -51,7 +51,6 @@ public:
 private:
 	void ReleaseInputViews();
 	void ReleaseOutputViews();
-	void UpdateBufferCount();
 
 private:
 	Microsoft::WRL::ComPtr<ID3D11Device> m_D3D11Device;
@@ -69,7 +68,5 @@ private:
 
 	std::uint32_t m_inputViewCount = 0;
 	std::uint32_t m_outputViewCount = 0;
-
-	std::uint32_t m_bufferCount = 0;
 };
 

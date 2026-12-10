@@ -97,8 +97,6 @@ bool D3D11NvEncoder_Impl::Initialize(
 
 		m_contextGate = contextGate;
 		m_userConfig = config;
-		m_width = config.width;
-		m_height = config.height;
 		m_encodeSlotCount = config.encodeSlotCount;
 
 		m_timestamp = 0;
@@ -1102,7 +1100,7 @@ bool D3D11NvEncoder_Impl::CreateInputTextures()
 	// D3D11VideoProcessorNV12 에 Input, Output Buffer 로 설정한다.
 	// 이렇게 하여 BGRA -> NV12 변환된 텍스쳐를 그대로 Encode Input 으로 사용 가능하게 된다.
 
-	if (!m_encoderHandle || !m_D3D11Device || !m_slots)
+	if (!m_encoderHandle || !m_D3D11Device || !m_slots || !m_converter)
 	{
 		return CheckHResult(E_UNEXPECTED, "CreateInputTextures: resources");
 	}
@@ -1113,8 +1111,8 @@ bool D3D11NvEncoder_Impl::CreateInputTextures()
 	for (std::uint32_t i = 0; i < m_encodeSlotCount; i++)
 	{
 		D3D11_TEXTURE2D_DESC texDesc = {};
-		texDesc.Width = GetMaxEncodeWidth();
-		texDesc.Height = GetMaxEncodeHeight();
+		texDesc.Width = m_userConfig.width;
+		texDesc.Height = m_userConfig.height;
 		texDesc.MipLevels = 1;
 		texDesc.ArraySize = 1;
 		texDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -1135,11 +1133,11 @@ bool D3D11NvEncoder_Impl::CreateInputTextures()
 	for (std::uint32_t i = 0; i < m_encodeSlotCount; i++)
 	{
 		D3D11_TEXTURE2D_DESC desc = {};
-		desc.Width = GetMaxEncodeWidth();
-		desc.Height = GetMaxEncodeHeight();
+		desc.Width = m_userConfig.width;
+		desc.Height = m_userConfig.height;
 		desc.MipLevels = 1;
 		desc.ArraySize = 1;
-		desc.Format = GetD3D11Format(GetPixelFormat());
+		desc.Format = DXGI_FORMAT_NV12;
 		desc.SampleDesc.Count = 1;
 		desc.Usage = D3D11_USAGE_DEFAULT;
 		desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
@@ -1175,28 +1173,26 @@ bool D3D11NvEncoder_Impl::CreateInputTextures()
 
 	// NVENC InputResource 로 등록
 	if (!RegisterInputResources(inputFrames.get(), m_encodeSlotCount, NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX,
-		GetMaxEncodeWidth(), GetMaxEncodeHeight(), GetMaxEncodeWidth(), GetPixelFormat()))
+		m_userConfig.width, m_userConfig.height, m_userConfig.width, NV_ENC_BUFFER_FORMAT_NV12))
 	{
 
 		DestroyRegisteredResources();
 		return false;
 	}
 
-	// D3D11VideoProcessorNV12 에게 BGRA -> NV12 변환 입력을 저장하게될 버퍼로 설정
-	if (!SetConverterInputTextures(bgraViews.get(), m_encodeSlotCount))
-	{
+    if (!CheckHResult(m_converter->SetInputTextures(bgraViews.get(), m_encodeSlotCount),
+        "VideoProcessor.SetInputTextures"))
+    {
+        DestroyRegisteredResources();
+        return false;
+    }
 
-		DestroyRegisteredResources();
-		return false;
-	}
-
-	// D3D11VideoProcessorNV12 에게 BGRA -> NV12 변환 결과를 저장하게될 버퍼로 설정
-	if (!SetConverterOutputTextures(nv12Views.get(), m_encodeSlotCount))
-	{
-
-		DestroyRegisteredResources();
-		return false;
-	}
+    if (!CheckHResult(m_converter->SetOutputTextures(nv12Views.get(), m_encodeSlotCount),
+        "VideoProcessor.SetOutputTextures"))
+    {
+        DestroyRegisteredResources();
+        return false;
+    }
 
 	return true;
 }
@@ -1222,18 +1218,17 @@ bool D3D11NvEncoder_Impl::CreateBGRAToNV12Converter()
 	const HRESULT hr = m_converter->Initialize(
 		m_D3D11Device.Get(),
 		m_D3D11Context.Get(),
-		m_width,
-		m_height,
+		static_cast<std::int32_t>(m_userConfig.width),
+		static_cast<std::int32_t>(m_userConfig.height),
 		m_contextGate);
 
-	const bool succeeded = CheckHResult(hr, "VideoProcessor.Initialize");
-
-	if (!succeeded)
+	if (!CheckHResult(hr, "VideoProcessor.Initialize"))
 	{
 		m_converter.reset();
+		return false;
 	}
 
-	return succeeded;
+	return true;
 }
 
 void D3D11NvEncoder_Impl::DestroyBGRAToNV12Converter()
@@ -1396,9 +1391,9 @@ bool D3D11NvEncoder_Impl::EncodePicture(std::uint32_t slot)
 	picParams.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
 	picParams.inputTimeStamp = m_timestamp++;
 	picParams.inputBuffer = inputBuffer;
-	picParams.bufferFmt = GetPixelFormat();
-	picParams.inputWidth = GetEncodeWidth();
-	picParams.inputHeight = GetEncodeHeight();
+	picParams.bufferFmt = NV_ENC_BUFFER_FORMAT_NV12;
+	picParams.inputWidth = m_userConfig.width;
+	picParams.inputHeight = m_userConfig.height;
 	picParams.frameIdx = m_inputSequence;
 	picParams.outputBitstream = outputBuffer;
 	picParams.completionEvent = GetCompletionEvent(slot);
@@ -1824,28 +1819,6 @@ bool D3D11NvEncoder_Impl::RegisterInputResources(void** inputFrames, std::uint32
 	return true;
 }
 
-bool D3D11NvEncoder_Impl::SetConverterOutputTextures(ID3D11Texture2D** textures, std::uint32_t bufferCount)
-{
-	// 외부의 NV12 D3D11 Texture 를 받아서 컨버터 Output 으로 설정
-	if (!m_converter)
-	{
-		return CheckHResult(E_UNEXPECTED, "SetConverterOutputTextures: resources");
-	}
-
-	return CheckHResult(m_converter->SetOutputTextures(textures, bufferCount), "VideoProcessor.SetOutputTextures");
-}
-
-bool D3D11NvEncoder_Impl::SetConverterInputTextures(ID3D11Texture2D** textures, std::uint32_t bufferCount)
-{
-	// 외부의 BGRA D3D11 Texture 를 받아서 컨버터 Input 으로 설정
-	if (!m_converter)
-	{
-		return CheckHResult(E_UNEXPECTED, "SetConverterInputTextures: resources");
-	}
-
-	return CheckHResult(m_converter->SetInputTextures(textures, bufferCount), "VideoProcessor.SetInputTextures");
-}
-
 void D3D11NvEncoder_Impl::EnterFaultedState(NvEncErrorCode errorCode, HRESULT detail)
 {
 	NvEncErrorCode reportedCode;
@@ -1934,44 +1907,6 @@ std::int32_t D3D11NvEncoder_Impl::GetCapabilityValue(GUID guidCodec, NV_ENC_CAPS
 	}
 
 	return value;
-}
-
-std::uint32_t D3D11NvEncoder_Impl::GetEncodeWidth() const noexcept
-{
-	return m_initParameters.encodeWidth;
-}
-
-std::uint32_t D3D11NvEncoder_Impl::GetEncodeHeight() const noexcept
-{
-	return  m_initParameters.encodeHeight;
-}
-
-std::uint32_t D3D11NvEncoder_Impl::GetMaxEncodeWidth() const noexcept
-{
-	return m_initParameters.maxEncodeWidth;
-}
-
-std::uint32_t D3D11NvEncoder_Impl::GetMaxEncodeHeight() const noexcept
-{
-	return m_initParameters.maxEncodeHeight;
-}
-
-NV_ENC_BUFFER_FORMAT D3D11NvEncoder_Impl::GetPixelFormat() const noexcept
-{
-	return m_initParameters.bufferFormat;
-}
-
-DXGI_FORMAT D3D11NvEncoder_Impl::GetD3D11Format(NV_ENC_BUFFER_FORMAT bufferFormat) const noexcept
-{
-	switch (bufferFormat)
-	{
-	case NV_ENC_BUFFER_FORMAT_NV12:
-		return DXGI_FORMAT_NV12;
-	case NV_ENC_BUFFER_FORMAT_ARGB:
-		return DXGI_FORMAT_B8G8R8A8_UNORM;
-	default:
-		return DXGI_FORMAT_UNKNOWN;
-	}
 }
 
 void D3D11NvEncoder_Impl::ClearError()

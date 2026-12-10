@@ -195,9 +195,6 @@ private:
 	bool RegisterInputResources(void** inputFrames, std::uint32_t inputFrameCount, NV_ENC_INPUT_RESOURCE_TYPE resourceType,
 		std::uint32_t width, std::uint32_t height, std::uint32_t pitch, NV_ENC_BUFFER_FORMAT bufferFormat);
 
-	bool SetConverterOutputTextures(ID3D11Texture2D** textures, std::uint32_t bufferCount);
-	bool SetConverterInputTextures(ID3D11Texture2D** textures, std::uint32_t bufferCount);
-
 	// --- 오류 / 콜백 통지 ---
 	void EnterFaultedState(NvEncErrorCode errorCode, HRESULT detail = E_FAIL);
 	void InvokeEncodedPacketCallback(const NvEncPacket& packet);
@@ -209,13 +206,6 @@ private:
 	HANDLE GetCompletionEvent(std::uint32_t slot) const noexcept;
 
 	std::int32_t GetCapabilityValue(GUID guidCodec, NV_ENC_CAPS capsToQuery);
-	std::uint32_t GetEncodeWidth() const noexcept;
-	std::uint32_t GetEncodeHeight() const noexcept;
-	std::uint32_t GetMaxEncodeWidth() const noexcept;
-	std::uint32_t GetMaxEncodeHeight() const noexcept;
-	NV_ENC_BUFFER_FORMAT GetPixelFormat() const noexcept;
-	DXGI_FORMAT GetD3D11Format(NV_ENC_BUFFER_FORMAT bufferFormat) const noexcept;
-
 
 private:
 	void ClearError();
@@ -246,8 +236,6 @@ private:
 	NV_ENC_INITIALIZE_PARAMS m_initParameters = {};
 	NV_ENC_CONFIG m_nvencConfig = {};
 
-	std::uint32_t m_width = 0;
-	std::uint32_t m_height = 0;
 	std::uint32_t m_encodeSlotCount = 1;
 
 	// 슬롯 리소스

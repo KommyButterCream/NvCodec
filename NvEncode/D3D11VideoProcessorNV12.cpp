@@ -117,7 +117,6 @@ HRESULT D3D11VideoProcessorNV12::SetInputTextures(ID3D11Texture2D** textures, st
 
 	if (!textures || bufferCount == 0)
 	{
-		UpdateBufferCount();
 		return E_INVALIDARG;
 	}
 
@@ -141,12 +140,9 @@ HRESULT D3D11VideoProcessorNV12::SetInputTextures(ID3D11Texture2D** textures, st
 		if (FAILED(hr))
 		{
 			ReleaseInputViews();
-			UpdateBufferCount();
 			return hr;
 		}
 	}
-
-	UpdateBufferCount();
 
 	return S_OK;
 }
@@ -165,7 +161,6 @@ HRESULT D3D11VideoProcessorNV12::SetOutputTextures(ID3D11Texture2D** textures, s
 
 	if (!textures || bufferCount == 0)
 	{
-		UpdateBufferCount();
 		return E_INVALIDARG;
 	}
 
@@ -188,12 +183,9 @@ HRESULT D3D11VideoProcessorNV12::SetOutputTextures(ID3D11Texture2D** textures, s
 		if (FAILED(hr))
 		{
 			ReleaseOutputViews();
-			UpdateBufferCount();
 			return hr;
 		}
 	}
-
-	UpdateBufferCount();
 
 	return S_OK;
 }
@@ -246,7 +238,6 @@ void D3D11VideoProcessorNV12::Destroy()
 
 	ReleaseInputViews();
 	ReleaseOutputViews();
-	m_bufferCount = 0;
 
 	m_processor.Reset();
 	m_enum.Reset();
@@ -267,15 +258,4 @@ void D3D11VideoProcessorNV12::ReleaseOutputViews()
 {
     m_outputViews.reset();
     m_outputViewCount = 0;
-}
-
-void D3D11VideoProcessorNV12::UpdateBufferCount()
-{
-	if (m_inputViewCount == 0 || m_outputViewCount == 0)
-	{
-		m_bufferCount = 0;
-		return;
-	}
-
-	m_bufferCount = (m_inputViewCount < m_outputViewCount) ? m_inputViewCount : m_outputViewCount;
 }

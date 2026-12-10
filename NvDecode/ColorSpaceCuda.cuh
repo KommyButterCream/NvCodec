@@ -1,15 +1,16 @@
-﻿#include <cuda.h>
+﻿#pragma once
+
 #include <cuda_runtime.h>
+#include <cstddef> // for std::size_t
+#include <cstdint> // for std::uint8_t, std::uint32_t
 
-#include <stdint.h>
-
-void ConvertNV12ToBGRA(
-    uint8_t* srcY,
-    uint8_t* srcUV,
-    int32_t width,
-    int32_t height,
-    int32_t srcPitch,
-    uchar4* dst,
-    int32_t dstPitch,
+// 실행 요청 결과를 반환한다. GPU 완료는 호출자가 stream으로 확인한다.
+cudaError_t ConvertNV12ToBGRA(
+    const std::uint8_t* srcY,
+    const std::uint8_t* srcUV,
+    std::uint32_t width,
+    std::uint32_t height,
+    std::size_t srcPitch,
+    uchar4* destination,
+    std::size_t destinationPitch,
     cudaStream_t stream);
-

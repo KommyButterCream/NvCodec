@@ -17,6 +17,7 @@
 #include <array> // for std::array
 #include <cstddef> // for std::size_t
 #include <memory> // for std::unique_ptr
+#include <cuda_runtime_api.h>
 #include <d3d11.h>
 #include <dxgi.h>
 #include <wrl/client.h>
@@ -117,19 +118,21 @@ private:
 	int32_t OnVideoSequence(CUVIDEOFORMAT* format);
 	int32_t OnPictureDecode(CUVIDPICPARAMS* pictureParams);
 	int32_t OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo);
+	bool CopyDecodedFrameToOutput(std::uint32_t slot, CUdeviceptr decodedFrame, std::size_t sourcePitch);
 
 	// --- 초기화 / 리소스 생성 ---
 	bool CreateCudaResources();
 
 	bool CreateOutputSlots();
-	void DestroyOutputSlots();
+	bool DestroyOutputSlots();
 
 	bool CreateBGRAStagingBuffers();
-	void DestroyBGRAStagingBuffers();
+	bool DestroyBGRAStagingBuffers();
 
 	bool CreateInputQueue(std::size_t depth, std::size_t bufferSize);
 
-	void WaitForAllSlotGpuWork();
+	void WaitForFrameReturns();
+	bool WaitForGpuWork();
 
 	// 파서 규약에 따라 실패는 0, 기존 서페이스 수 유지는 1,
 	// 새 서페이스 수를 지정할 때는 2 이상의 값을 반환한다.
@@ -152,6 +155,12 @@ private:
 		CUresult result,
 		const char* operation = nullptr,
 		NvDecErrorCode code = NvDecErrorCode::DecoderFaulted,
+		std::source_location location = std::source_location::current());
+
+	bool CheckCudaRuntimeResult(
+		cudaError_t result,
+		const char* operation,
+		NvDecErrorCode code = NvDecErrorCode::DisplayFailed,
 		std::source_location location = std::source_location::current());
 
 	void EnterFaultedState(

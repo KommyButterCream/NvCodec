@@ -45,5 +45,5 @@ private:
     void* m_releaseCallbackUserData = nullptr;
 
     mutable std::mutex m_mutex;
-    std::condition_variable m_cv;
+    std::condition_variable m_queueCondition;
 };

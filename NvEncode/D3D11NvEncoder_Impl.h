@@ -20,6 +20,7 @@
 #include <atomic> // for std::atomic
 #include <mutex> // for std::mutex
 #include <condition_variable> // for std::condition_variable
+#include <vector> // for std::vector
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
@@ -30,13 +31,6 @@ class D3D11VideoProcessorNV12;
 class EncodeCompletionThread;
 class EncodeFrameQueue;
 class EncodeThread;
-
-// 완료 워커가 재사용하는 CPU 비트스트림 저장소다.
-struct NvEncPacketBuffer
-{
-    std::unique_ptr<std::uint8_t[]> streamData;
-    std::uint32_t streamDataCapacity = 0;
-};
 
 struct NvEncPendingFrame
 {
@@ -128,6 +122,9 @@ private:
 
 	bool WaitForInputSlot();
 
+	// 입력을 차단하고 대기자를 깨운다. 스레드 합류는 수행하지 않는다.
+	void CloseInput();
+
 	// --- 초기화 / 리소스 생성 ---
 	bool LoadNvEncApi();
 	bool OpenEncodeSession();
@@ -155,7 +152,6 @@ private:
 
 	bool CreateInputQueue();
 	void DestroyInputQueue();
-	static void QueueFrameReleaseCallback(const NvEncInputFrame& frame, void* userData);
 
 	// --- 인코드 파이프라인 ---
 	bool MapInputResource(std::uint32_t slot);
@@ -165,7 +161,8 @@ private:
 	HRESULT WaitForEncodeCompletion(std::uint32_t slot, HANDLE stopEvent);
 	HRESULT WaitForDeviceEvent(HANDLE event, HANDLE stopEvent, std::uint32_t timeoutMilliseconds) const;
 	bool ReadEncodedBitstream(std::uint32_t slot, NvEncPacket& packet);
-	bool Flush();
+	// 제출 워커 종료 후, 완료 워커가 살아 있는 상태에서 호출한다.
+	bool DrainEncoder();
 
 	// 가장 오래된 제출 프레임 하나를 끝낸다 — 완료 대기, 비트스트림 회수,
 	// 입력 리소스 unmap, 슬롯 반납까지. 완료 스레드가 호출한다.
@@ -230,7 +227,8 @@ private:
 	std::unique_ptr<NvEncSlot[]> m_slots;
 	std::unique_ptr<NvEncSharedInput[]> m_sharedInputs;
 
-	NvEncPacketBuffer m_packetBuffer;
+	// 완료 워커가 재사용하며, 출력 콜백 동안 바이트를 빌려준다.
+	std::vector<std::uint8_t> m_outputBytes;
 
 	std::uint32_t m_sharedInputCount = 0;
 
@@ -255,7 +253,7 @@ private:
 	// pending 슬롯과 개수는 같은 mutex로 보호한다. 콜백·드라이버 호출은 락 밖에서 수행한다.
 	std::uint32_t m_pendingFrameCount = 0;
 	mutable std::mutex m_pendingMutex;
-	mutable std::condition_variable m_pendingCv;
+	mutable std::condition_variable m_pendingCondition;
 
 	// 읽기 위주 플래그
 	std::atomic<bool> m_forceKeyFrame{ false };

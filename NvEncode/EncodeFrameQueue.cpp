@@ -48,7 +48,7 @@ void EncodeFrameQueue::Shutdown()
         // 처리 중인 held 프레임은 제출 워커가 사용을 끝낸 뒤 반납한다.
     }
 
-    m_cv.notify_all();
+    m_queueCondition.notify_all();
 
     ReleaseInputFrame(released);
 }
@@ -78,7 +78,7 @@ bool EncodeFrameQueue::EnqueueFrame(const InputFrame& frame)
         m_hasPendingFrame = true;
     }
 
-    m_cv.notify_one();
+    m_queueCondition.notify_one();
 
     ReleaseInputFrame(released);
 
@@ -94,7 +94,7 @@ EncodeFrameQueue::InputFrame* EncodeFrameQueue::AcquireReadFrame()
         return nullptr;
     }
 
-    m_cv.wait(lock, [this] 
+    m_queueCondition.wait(lock, [this] 
         {
             return !m_running || m_hasPendingFrame; 
         });

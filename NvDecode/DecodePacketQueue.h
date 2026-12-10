@@ -1,12 +1,10 @@
 ﻿#pragma once
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <Windows.h>
-
-#include <stdint.h>
-#include <stddef.h>
+#include <condition_variable> // for std::condition_variable
+#include <cstddef>            // for std::size_t
+#include <cstdint>            // for std::uint8_t, std::uint64_t
+#include <memory>             // for std::unique_ptr
+#include <mutex>              // for std::mutex
 
 #include "NvDecConfig.h"
 
@@ -18,64 +16,70 @@
 #endif
 #endif
 
+// 패킷을 복사해서 보관하는 고정 용량 FIFO다.
+// 생산자는 여러 개일 수 있지만 소비자는 하나만 사용한다.
 class D3D11_NVIDIA_DECODER_API DecodePacketQueue
 {
 public:
-	// 공개 입력 타입과 같은 것이다. 앱은 NvDecPacket 이라는 이름만 알면 된다.
 	using InputPacket = NvDecPacket;
 
 	struct DecodePacketItem
 	{
-		uint8_t* data = nullptr;
-		size_t size = 0;
-		uint64_t timestamp = 0;
-	};
-
-	enum SlotState : uint8_t
-	{
-		SLOT_FREE = 0,
-		SLOT_QUEUED,
-		SLOT_HELD,
+		std::uint8_t* data = nullptr;
+		std::size_t size = 0;
+		std::uint64_t timestamp = 0;
 	};
 
 public:
 	DecodePacketQueue() = default;
 	~DecodePacketQueue();
 
-	// 패킷 복사 버퍼와 슬롯 상태를 준비한다.
-	bool Initialize(size_t packetCount, size_t bufferSize);
+	DecodePacketQueue(const DecodePacketQueue&) = delete;
+	DecodePacketQueue& operator=(const DecodePacketQueue&) = delete;
+	DecodePacketQueue(DecodePacketQueue&&) = delete;
+	DecodePacketQueue& operator=(DecodePacketQueue&&) = delete;
 
+public:
+	// 초기화·재초기화·소멸은 큐에 접근하는 모든 스레드가 멈춘 상태에서 수행한다.
+	// 재초기화 전에는 Shutdown과 획득한 패킷의 반납을 완료해야 한다.
+	bool Initialize(std::size_t packetCount, std::size_t bufferSize);
+
+	// 성공하면 원본 데이터는 즉시 재사용할 수 있다.
+	// 포화·종료·잘못된 입력이면 기존 데이터를 변경하지 않고 false를 반환한다.
 	bool EnqueuePacket(const InputPacket& packet);
+
+	// 패킷이 들어오거나 큐가 닫힐 때까지 기다린다.
+	// 반환 포인터는 ReleaseReadPacket 전까지만 유효하다.
 	DecodePacketItem* AcquireReadPacket();
+
+	// 현재 소비자가 처리 중인 패킷을 반납한다.
 	void ReleaseReadPacket();
 
+	// 새로운 입력·획득을 중단하고 대기 중인 소비자를 깨운다.
+	// 이미 획득한 패킷의 메모리는 반납 전까지 유지한다.
 	void Shutdown();
 
-	// AcquireReadPacket 이 nullptr 을 반환했을 때 "큐가 닫혔다"와
-	// "HELD 패킷이 남아있다(프로그래밍 오류)"를 구분하기 위해 사용한다.
+	// nullptr 획득이 종료 때문인지 잘못된 중복 획득 때문인지 구분한다.
 	bool IsRunning() const;
 
 private:
-	size_t m_packetCount = 0;
-	size_t m_bufferSize = 0;
-	uint8_t* m_buffers = nullptr;
-	DecodePacketItem* m_items = nullptr;
-	SlotState* m_states = nullptr;
+	std::size_t m_packetCount = 0;
+	std::size_t m_bufferSize = 0;
 
-	// =====================================================================
-	// m_lock 이 지키는 큐 인덱스
-	// =====================================================================
-	alignas(64) size_t m_writePos = 0;
-	size_t m_readPos = 0;
-	size_t m_queuedCount = 0;
-	size_t m_heldPos = 0;
-	volatile LONG m_hasHeldPacket = FALSE;
+	// 각 항목의 data는 이 연속 버퍼의 서로 다른 구간을 가리킨다.
+	std::unique_ptr<std::uint8_t[]> m_buffers;
+	std::unique_ptr<DecodePacketItem[]> m_items;
 
-	// =====================================================================
-	// 락 없이 읽히는 실행 상태
-	// =====================================================================
-	alignas(64) volatile LONG m_running = FALSE;
+	std::size_t m_writePos = 0;
+	std::size_t m_readPos = 0;
 
-	SRWLOCK m_lock = SRWLOCK_INIT;
-	CONDITION_VARIABLE m_cv = CONDITION_VARIABLE_INIT;
+	// 아직 획득하지 않은 패킷만 센다.
+	std::size_t m_queuedCount = 0;
+
+	// true이면 m_readPos의 패킷을 소비자가 사용 중이다.
+	bool m_hasHeldPacket = false;
+	bool m_running = false;
+
+	mutable std::mutex m_mutex;
+	std::condition_variable m_packetReady;
 };

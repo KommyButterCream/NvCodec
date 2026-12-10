@@ -6,7 +6,9 @@
 
 #include <cudaD3D11.h>
 #include <new> // for std::nothrow
-#include <cstdint> // for std::int32_t
+#include <cstdint> // for std::int32_t, std::uint32_t
+#include <cstddef> // for std::size_t
+#include <limits> // for std::numeric_limits
 
 #include "../../D3D11EngineInterface/ID3D11ImmediateContextGate.h"
 #include "ColorSpaceCuda.cuh"
@@ -121,6 +123,23 @@ bool D3D11NvDecoder_Impl::Initialize(
 	if (config.maxDecodeSurfaces == 0)
 	{
 		return CheckHResult(E_INVALIDARG, "Initialize: maxDecodeSurfaces");
+	}
+
+	if (config.inputQueueDepth == 0)
+	{
+		return CheckHResult(E_INVALIDARG, "Initialize: inputQueueDepth");
+	}
+
+	if (config.maxPacketSize == 0 ||
+		config.maxPacketSize > (std::numeric_limits<std::uint32_t>::max)())
+	{
+		return CheckHResult(E_INVALIDARG, "Initialize: maxPacketSize");
+	}
+
+	if (config.inputQueueDepth >
+		(std::numeric_limits<std::size_t>::max)() / config.maxPacketSize)
+	{
+		return CheckHResult(E_INVALIDARG, "Initialize: input queue allocation size");
 	}
 
 	Destroy();

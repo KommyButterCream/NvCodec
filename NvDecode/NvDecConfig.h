@@ -56,10 +56,10 @@ struct NvDecPacket
 // 전부 Initialize 에서만 정한다.
 struct NvDecConfig
 {
-	// 디코드 스레드가 꺼내 가는 유입 큐의 슬롯 수.
+	// 처리 중인 패킷을 포함한 최대 보관 개수다. 1 이상이며 2의 거듭제곱일 필요는 없다.
 	uint32_t inputQueueDepth = 8;
 
-	// 유입 큐가 슬롯마다 잡아 둘 버퍼 크기(바이트).
+	// 패킷 하나의 최대 바이트 수다. 1 이상이며 uint32_t 범위 이내여야 한다.
 	// 큐가 패킷을 자기 버퍼로 복사하므로 가장 큰 패킷이 들어갈 수 있어야 한다.
 	size_t maxPacketSize = 512 * 1024;
 

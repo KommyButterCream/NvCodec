@@ -1,329 +1,187 @@
 ﻿#include "pch.h"
 #include "DecodePacketQueue.h"
 
-#include <malloc.h>
-#include <assert.h>
-
-
-namespace
-{
-	inline bool IsPowerOfTwo(size_t value)
-	{
-		return value != 0 && (value & (value - 1)) == 0;
-	}
-
-	inline size_t WrapRingIndex(size_t index, size_t bufferCount)
-	{
-		// 버퍼 수량이 2의 n 승을 보장하므로
-		// Bit And 연산을 통해 Wrap-Around.
-		// '%' 연산보다 속도가 빠르다.
-		return index & (bufferCount - 1);
-	}
-
-	inline size_t AlignUp(size_t memorySize, size_t alignment)
-	{
-		return (memorySize + (alignment - 1)) & ~(alignment - 1);
-	}
-
-	inline size_t FindNextSlotWithState(const DecodePacketQueue::SlotState* states, size_t bufferCount, size_t start, DecodePacketQueue::SlotState state)
-	{
-		// Start Index 부터 시작하여 입력받은 State 와 동일한 Slot Index 를 반환.
-		for (size_t i = 0; i < bufferCount; ++i)
-		{
-			const size_t index = (start + i) & (bufferCount - 1);
-			if (states[index] == state)
-			{
-				return index;
-			}
-		}
-
-		return bufferCount;
-	}
-}
-
-bool DecodePacketQueue::Initialize(size_t packetCount, size_t bufferSize)
-{
-	m_packetCount = packetCount;
-
-	if (bufferSize == 0 || packetCount == 0)
-	{
-		m_packetCount = 0;
-		return false;
-	}
-
-	// 버퍼 수량이 2 의 n 승일 것임을 보장 해야 한다.
-	if (!IsPowerOfTwo(m_packetCount))
-	{
-		assert(false && "bufferCount must be a power of two");
-		return false;
-	}
-
-	// 64 바이트 얼라인 된 버퍼 1개의 크기를 계산
-	m_bufferSize = AlignUp(bufferSize, 64);
-
-	// 필요로되는 전체 메모리 크기만큼 선형적 메모리를 할당
-	const size_t totalSize = m_bufferSize * m_packetCount;
-
-	// 디코딩 Raw 데이터 저장을 위한 1D Linear 버퍼 할당
-	m_buffers = static_cast<uint8_t*>(_aligned_malloc(totalSize, 64));
-	if (!m_buffers)
-	{
-		m_packetCount = 0;
-		m_bufferSize = 0;
-		return false;
-	}
-
-	// 디코딩 데이터를 저장할 구조체 버퍼 할당
-	m_items = new DecodePacketItem[m_packetCount]();
-	if (!m_items)
-	{
-		_aligned_free(m_buffers);
-		m_buffers = nullptr;
-		m_packetCount = 0;
-		m_bufferSize = 0;
-		return false;
-	}
-
-	// 동일 수량만큼의 Slot 상태 저장하는 버퍼 할당
-	m_states = new SlotState[m_packetCount]();
-	if (!m_states)
-	{
-		delete[] m_items;
-		m_items = nullptr;
-		_aligned_free(m_buffers);
-		m_buffers = nullptr;
-		m_packetCount = 0;
-		m_bufferSize = 0;
-		return false;
-	}
-
-	// 기본값 초기화
-	for (size_t i = 0; i < m_packetCount; ++i)
-	{
-		m_items[i].data = m_buffers + (m_bufferSize * i);
-		m_items[i].size = 0;
-		m_items[i].timestamp = 0;
-		m_states[i] = SLOT_FREE;
-	}
-
-	::InterlockedExchange(&m_running, TRUE);
-	return true;
-}
+#include <cstdint> // for std::uint32_t
+#include <cstring> // for std::memcpy
+#include <limits>  // for std::numeric_limits
+#include <memory>  // for std::make_unique
+#include <mutex>   // for std::lock_guard, std::unique_lock, std::mutex
+#include <new>     // for std::bad_alloc
+#include <utility> // for std::move
 
 DecodePacketQueue::~DecodePacketQueue()
 {
+    // 소멸 전에 사용 스레드의 합류가 완료되어 있어야 한다.
+    Shutdown();
+}
 
-	Shutdown();
+bool DecodePacketQueue::Initialize(std::size_t packetCount, std::size_t bufferSize)
+{
+    // 크기 검사 후 임시 자원을 만들고, 모두 성공하면 소유권을 넘긴다.
+    if (packetCount == 0 || bufferSize == 0)
+    {
+        return false;
+    }
 
-	if (m_states)
-	{
-		delete[] m_states;
-		m_states = nullptr;
-	}
+    // 디코더 Parse의 크기 인자로 안전하게 전달할 수 있어야 한다.
+    if (bufferSize > (std::numeric_limits<std::uint32_t>::max)())
+    {
+        return false;
+    }
 
-	if (m_items)
-	{
-		delete[] m_items;
-		m_items = nullptr;
-	}
+    if (packetCount > (std::numeric_limits<std::size_t>::max)() / bufferSize)
+    {
+        return false;
+    }
 
-	if (m_buffers)
-	{
-		_aligned_free(m_buffers);
-		m_buffers = nullptr;
-	}
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (m_running || m_hasHeldPacket)
+    {
+        return false;
+    }
+
+    try
+    {
+        const std::size_t totalSize = packetCount * bufferSize;
+
+        auto buffers = std::make_unique<std::uint8_t[]>(totalSize);
+        auto items = std::make_unique<DecodePacketItem[]>(packetCount);
+
+        for (std::size_t index = 0; index < packetCount; ++index)
+        {
+            items[index].data = buffers.get() + index * bufferSize;
+        }
+
+        m_buffers = std::move(buffers);
+        m_items = std::move(items);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return false;
+    }
+
+    m_packetCount = packetCount;
+    m_bufferSize = bufferSize;
+    m_writePos = 0;
+    m_readPos = 0;
+    m_queuedCount = 0;
+    m_hasHeldPacket = false;
+    m_running = true;
+
+    return true;
 }
 
 bool DecodePacketQueue::EnqueuePacket(const InputPacket& packet)
 {
-	// 패킷을 큐 버퍼에 복사해 저장한다.
-	// 큐는 고정 크기 링 버퍼 형태이다.
-	if (!m_items || !m_buffers || !m_states || (!packet.data && packet.size > 0) || packet.size > m_bufferSize)
-	{
-		return false;
-	}
+    // 압축 패킷은 중간 데이터를 버리지 않고 순서대로 보존한다.
+    if (!packet.data || packet.size == 0)
+    {
+        return false;
+    }
 
-	// DecodePacketQueue 사용 중이 아니라면 종료
-	if (::ReadAcquire(&m_running) == FALSE)
-	{
-		return false;
-	}
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
 
-	// m_items, m_states 접근을 위한 Lock
-	::AcquireSRWLockExclusive(&m_lock);
+        if (!m_running || packet.size > m_bufferSize)
+        {
+            return false;
+        }
 
-	const bool wasEmpty = (m_queuedCount == 0);
-	const bool hasHeldPacket = (::ReadAcquire(&m_hasHeldPacket) == TRUE);
-	const size_t occupiedCount = m_queuedCount + (hasHeldPacket ? 1 : 0);
+        const std::size_t occupiedCount = m_queuedCount + (m_hasHeldPacket ? 1U : 0U);
 
-	// 패킷을 저장하기 위한 비어 있는 슬롯을 찾는다.
-	if (occupiedCount >= m_packetCount)
-	{
-		// 모든 슬롯이 Queued 되어 있어서 사용할 공간이 없는 경우
-		// Latest Read Pos 의 데이터를 drop 하고 해당 슬롯에
-		// 데이터를 저장할 수 있도록 한다.
-		if (m_queuedCount == 0)
-		{
-			::ReleaseSRWLockExclusive(&m_lock);
-			return false;
-		}
+        if (occupiedCount >= m_packetCount)
+        {
+            return false;
+        }
 
-		const size_t droppedIndex = m_readPos;
-		m_states[droppedIndex] = SLOT_FREE;
-		m_items[droppedIndex].size = 0;
-		m_items[droppedIndex].timestamp = 0;
-		m_readPos = FindNextSlotWithState(m_states, m_packetCount, WrapRingIndex(droppedIndex + 1, m_packetCount), SLOT_QUEUED);
+        DecodePacketItem& item = m_items[m_writePos];
 
-		--m_queuedCount;
-		m_writePos = droppedIndex;
-	}
-	else
-	{
-		// 사용 가능한 슬롯이 있는 경우 FREE 상태인 슬롯 인덱스 반환
-		const size_t freeIndex = FindNextSlotWithState(m_states, m_packetCount, m_writePos, SLOT_FREE);
-		if (freeIndex >= m_packetCount)
-		{
-			::ReleaseSRWLockExclusive(&m_lock);
-			return false;
-		}
+        std::memcpy(item.data, packet.data, packet.size);
+        item.size = packet.size;
+        item.timestamp = packet.timestamp;
 
-		m_writePos = freeIndex;
-	}
+        ++m_queuedCount;
 
-	// 데이터 저장을 위한 슬롯 ID 계산이 끝났으므로 (m_writePos)
-	// 해당 위치에 패킷 데이터를 저장한다.
-	// 이때, 인코딩된 비트스트림을 슬롯 버퍼로 Deep-Copy 하여 저장한다.
-	DecodePacketItem& item = m_items[m_writePos];
-	item.size = packet.size;
-	item.timestamp = packet.timestamp;
-	if (packet.size > 0)
-	{
-		memcpy(item.data, packet.data, packet.size);
-	}
+        ++m_writePos;
 
-	// 해당 슬롯이 Queued 되어있음을 상태 저장
-	m_states[m_writePos] = SLOT_QUEUED;
-	
-	// 처음 저장하는 경우에는 readpos == writepos 맞춰주도록 한다.
-	if (m_queuedCount == 0)
-	{
-		m_readPos = m_writePos;
-	}
+        if (m_writePos == m_packetCount)
+        {
+            m_writePos = 0;
+        }
+    }
 
-	// Queued Item 수량을 증가시키고
-	// 다음 Write Pos 를 업데이트 한다.
-	++m_queuedCount;
-	m_writePos = WrapRingIndex(m_writePos + 1, m_packetCount);
+    m_packetReady.notify_one();
 
-	// 데이터 처리 중이 아니라면 스레드를 깨워 작업을 시키기 위해
-	// Condition_Variable 를 깨운다.
-	if (wasEmpty)
-	{
-		::WakeConditionVariable(&m_cv);
-	}
-
-	::ReleaseSRWLockExclusive(&m_lock);
-
-	return true;
+    return true;
 }
 
 DecodePacketQueue::DecodePacketItem* DecodePacketQueue::AcquireReadPacket()
 {
-	// 디코드 스레드 측에서 디코딩할 데이터를 획득하는 함수
+    // 한 소비자는 이전 패킷을 반납한 뒤 다음 패킷을 획득한다.
+    std::unique_lock<std::mutex> lock(m_mutex);
 
-	if (!m_items || !m_buffers || !m_states)
-	{
-		return nullptr;
-	}
+    if (m_hasHeldPacket)
+    {
+        return nullptr;
+    }
 
-	::AcquireSRWLockExclusive(&m_lock);
-	while (m_queuedCount == 0)
-	{
-		// Queued 된 패킷이 없는 경우
-		// Lock 을 해제하고 Sleep 상태로 들어간다.
-		if (::ReadAcquire(&m_running) == FALSE)
-		{
-			::ReleaseSRWLockExclusive(&m_lock);
-			return nullptr;
-		}
+    m_packetReady.wait(lock, [this]
+        {
+            return !m_running || m_queuedCount > 0;
+        });
 
-		::SleepConditionVariableSRW(&m_cv, &m_lock, INFINITE, 0);
-	}
+    if (!m_running)
+    {
+        return nullptr;
+    }
 
-	// EnqueuePacket 내부에서 WakeConditionVariable 로 Sleep 을 깨운 경우
-	// 현재 처리 중인 패킷이 있다면 종료한다.
-	if (::ReadAcquire(&m_hasHeldPacket) == TRUE)
-	{
-		::ReleaseSRWLockExclusive(&m_lock);
-		return nullptr;
-	}
+    --m_queuedCount;
+    m_hasHeldPacket = true;
 
-	// readPos 에 위치한 패킷 데이터를 반환한다.
-	const size_t heldIndex = m_readPos;
-	m_states[heldIndex] = SLOT_HELD;
-
-	// m_heldPos 를 업데이트 하여 ReleaseReadPacket 에서 사용하도록 한다.
-	// 외부에 Buffer Index 를 알리지 않기 위함.
-	m_heldPos = heldIndex;
-	::InterlockedExchange(&m_hasHeldPacket, TRUE);
-	--m_queuedCount;
-
-	// 다음 Read Pos 계산
-	if (m_queuedCount > 0)
-	{
-		// 처리해야할 데이터가 남아 있는 경우
-		// Queued 되어 있는 Slot 을 찾는다.
-		m_readPos = FindNextSlotWithState(m_states, m_packetCount, WrapRingIndex(heldIndex + 1, m_packetCount), SLOT_QUEUED);
-	}
-	else
-	{
-		// 처리해야할 데이터가 없는 경우
-		// 단순하게 Read Pos 인덱스만 증가
-		m_readPos = WrapRingIndex(heldIndex + 1, m_packetCount);
-	}
-
-	DecodePacketItem* item = &m_items[heldIndex];
-	::ReleaseSRWLockExclusive(&m_lock);
-
-	return item;
+    // 처리 중인 위치는 반납할 때 이동한다.
+    return &m_items[m_readPos];
 }
 
 void DecodePacketQueue::ReleaseReadPacket()
 {
-	// AcquireReadPacket 로 획득한 패킷 데이터를 Release 하는 함수
-	// AcquireReadPacket 에서 설정한 m_heldPos 을 사용한다.
+    // 반납이 끝난 위치부터 생산자가 다시 사용할 수 있다.
+    std::lock_guard<std::mutex> lock(m_mutex);
 
-	if (!m_items || !m_states)
-	{
-		return;
-	}
+    if (!m_hasHeldPacket)
+    {
+        return;
+    }
 
-	::AcquireSRWLockExclusive(&m_lock);
+    DecodePacketItem& item = m_items[m_readPos];
+    item.size = 0;
+    item.timestamp = 0;
 
-	// 실제로 패킷을 Acquire 했는지 체크 후
-	// 슬롯 상태를 초기화 해준다.
-	if (::ReadAcquire(&m_hasHeldPacket) == TRUE)
-	{
-		m_states[m_heldPos] = SLOT_FREE;
-		m_items[m_heldPos].size = 0;
-		m_items[m_heldPos].timestamp = 0;
-		::InterlockedExchange(&m_hasHeldPacket, FALSE);
-	}
-	::ReleaseSRWLockExclusive(&m_lock);
+    m_hasHeldPacket = false;
+
+    ++m_readPos;
+
+    if (m_readPos == m_packetCount)
+    {
+        m_readPos = 0;
+    }
 }
 
 void DecodePacketQueue::Shutdown()
 {
-	// Running State 를 변경 후 Sleep 중인 스레드를 깨워 스레드가 정상 종료 되도록 함
+    // 대기 패킷은 더 이상 전달하지 않고 이미 획득한 패킷만 반납받는다.
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_running = false;
+    }
 
-	::InterlockedExchange(&m_running, FALSE);
-
-	::AcquireSRWLockExclusive(&m_lock);
-	::WakeAllConditionVariable(&m_cv);
-	::ReleaseSRWLockExclusive(&m_lock);
+    m_packetReady.notify_all();
 }
 
 bool DecodePacketQueue::IsRunning() const
 {
-	return ::ReadAcquire(&m_running) != FALSE;
+    // 실행 상태도 큐 인덱스와 같은 mutex로 보호한다.
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    return m_running;
 }

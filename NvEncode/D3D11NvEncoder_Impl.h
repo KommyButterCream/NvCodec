@@ -147,19 +147,6 @@ private:
 	bool CreateEncodeSlots();
 	void DestroyEncodeSlots();
 
-	bool CreateCompletionEvents();
-	void DestroyCompletionEvents();
-
-	void DestroyMappedInputBuffers();
-
-	bool CreateBitstreamBuffers();
-	void DestroyBitstreamBuffers();
-
-	void DestroyRegisteredResources();
-
-	bool CreateInputTextures();
-	void DestroyInputTextures();
-
 	bool CreateBGRAToNV12Converter();
 	void DestroyBGRAToNV12Converter();
 
@@ -187,13 +174,12 @@ private:
 	void RequestCompletionStop();
 	void ClearPendingFrame(std::uint32_t slot);
 
-	// --- 입력 리소스 등록 ---
-	bool RegisterResource(void* buffer, NV_ENC_INPUT_RESOURCE_TYPE resourceType,
-		std::uint32_t width, std::uint32_t height, std::uint32_t pitch, NV_ENC_BUFFER_FORMAT bufferFormat, NV_ENC_BUFFER_USAGE bufferUsage,
-		NV_ENC_REGISTERED_PTR& registeredResource);
+	// 초기화·종료 중 호출자가 context gate를 보유한다.
+	bool CreateSlotResources(NvEncSlot& slot);
+	void ReleaseSlotNvEncResources(NvEncSlot& slot);
 
-	bool RegisterInputResources(void** inputFrames, std::uint32_t inputFrameCount, NV_ENC_INPUT_RESOURCE_TYPE resourceType,
-		std::uint32_t width, std::uint32_t height, std::uint32_t pitch, NV_ENC_BUFFER_FORMAT bufferFormat);
+	bool CreateCompletionEvent(HANDLE& event);
+	void DestroyCompletionEvent(HANDLE& event);
 
 	// --- 오류 / 콜백 통지 ---
 	void EnterFaultedState(NvEncErrorCode errorCode, HRESULT detail = E_FAIL);

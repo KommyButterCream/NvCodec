@@ -65,11 +65,19 @@ void DecodeThread::Run()
 			{
 				m_decoder->EnterFaultedState(NvDecErrorCode::DecoderFaulted, E_UNEXPECTED, "DecodeThread: held packet");
 			}
+
 			break;
 		}
+
 		// 큐가 크기 0 입력과 uint32_t 범위를 넘는 패킷을 차단한다.
-		const bool parsed = m_decoder->Parse(packet->data,
-			static_cast<std::uint32_t>(packet->size), packet->timestamp, true, false, false);
+		const bool parsed = m_decoder->Parse(
+			packet->data,
+			static_cast<std::uint32_t>(packet->size),
+			packet->timestamp,
+			true, 
+			false,
+			false);
+
 		if (parsed)
 		{
 			while (auto* frame = m_decoder->AcquireFrame())
@@ -78,7 +86,9 @@ void DecodeThread::Run()
 				m_decoder->ReleaseFrame(frame);
 			}
 		}
+
 		m_inputQueue->ReleaseReadPacket();
+
 		if (!parsed)
 		{
 			break;

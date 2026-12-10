@@ -9,7 +9,7 @@
 #include "../Nvidia Video Codec SDK/include/NvDecoder/cuviddec.h"
 
 #include "D3D11NvDecoder.h"
-#include "NvDecConfig.h"
+#include "NvDecTypes.h"
 
 #include <atomic> // for std::atomic_bool
 #include <condition_variable> // for std::condition_variable
@@ -159,6 +159,7 @@ private:
 
 	void InvokeFrameCallback(const Frame& frame);
 	void InvokeErrorCallback(NvDecErrorCode errorCode);
+
 	// --- 조회 ---
 	bool IsSlotReferenced(std::uint32_t slot) const;
 
@@ -169,6 +170,8 @@ private:
 	// 엔코더의 슬롯 링과 같은 구조다.
 	static constexpr std::uint32_t kMaxOutputSlotCount = 32;
 	static constexpr std::uint32_t kMinOutputSlotCount = 2;
+	static constexpr std::int32_t kSequenceFailed = 0;
+	static constexpr std::int32_t kKeepSurfaceCount = 1;
 
 	struct DecodeOutputSlot
 	{

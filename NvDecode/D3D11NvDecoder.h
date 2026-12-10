@@ -27,6 +27,8 @@ public:
 	// AcquireFrame 이 돌려준 뒤부터 ReleaseFrame 을 부를 때까지 texture 는
 	// 디코더가 덮어쓰지 않는다. 반납하기 전까지 렌더링에 그대로 써도 된다.
 	// 반납을 빼먹으면 그 슬롯이 영구히 묶여 이후 프레임이 버려진다.
+	// Frame 주소는 마지막 반납 이후 다음 프레임에 재사용될 수 있다.
+	// texture의 COM 참조만 유지해도 슬롯 재사용을 막지는 못한다.
 	struct Frame
 	{
 		ID3D11Texture2D* texture = nullptr;
@@ -37,12 +39,13 @@ public:
 		// Frame 포인터 자체는 ReleaseFrame에 그대로 반환해야 한다.
 		uint32_t slot = 0;
 
-		// Changes whenever output textures are recreated.
+		// 출력 풀 재생성 시 변경된다. 프레임별 고유 ID는 아니다.
 		uint64_t poolGeneration = 0;
 	};
 
-	// Borrowed legacy handles; query only from the frame callback or while parsing is stopped.
-	// A registered consumer must replace its pool when generation changes.
+	// 빌린 legacy 핸들이므로 CloseHandle하면 안 된다.
+	// 프레임 콜백 또는 유효한 프레임 참조를 보유한 상태에서 조회한다.
+	// 공유 리소스를 여는 동안 참조를 유지하고, 세대 변경 시 등록한 풀을 교체한다.
 	struct SharedOutputPool
 	{
 		uint32_t count = 0;
@@ -91,6 +94,8 @@ public:
 		ID3D11ImmediateContextGate* contextGate,
 		bool sharedOutputTextureMode = false);
 
+	// 호스트 입력을 중단하고, 같은 스레드가 보유한 프레임은 먼저 반납한다.
+	// 다른 소비자는 Stop/Destroy의 완료를 기다리기 전에 보유 프레임을 반납해야 한다.
 	void Destroy();
 
 	// =====================================================================
@@ -119,6 +124,8 @@ public:
 
 	// 프레임을 유실하거나 파이프라인이 정지했을 때 통지받는다.
 	// 위 등록 규약을 따른다. 처리 호출 스레드에서 실행되므로 블로킹 작업을 피한다.
+	// 오류 콜백에서는 상세 오류 조회 또는 알림 전달만 수행한다.
+	// Parse/AcquireFrame/GetSharedOutputPool/Stop/Destroy로 재진입하지 않는다.
 	void SetErrorCallback(ErrorCallback callback, void* userData);
 
 	// =====================================================================
@@ -128,6 +135,9 @@ public:
 	// timestamp 는 NVDEC 를 그대로 통과해 Frame::timestamp 로 돌아온다.
 	// 앱이 디코딩 결과를 원본 프레임과 짝짓는 유일한 수단이다.
 	// (예전에는 CUVID_PKT_TIMESTAMP 플래그만 세우고 값을 넣지 않아 항상 0 이었다.)
+	// 직접 Parse와 내장 워커 방식은 혼용하지 않는다.
+	// 같은 스레드가 보유한 프레임은 다음 Parse 전에 반납한다.
+	// 재설정이 반납을 기다릴 수 있으므로 장기 보유 시 다른 스레드에서 반납해야 한다.
 	bool Parse(const uint8_t* data, uint32_t size, uint64_t timestamp = 0,
 		bool endOfPicture = true, bool endOfStream = false, bool discontinuity = false);
 
@@ -141,8 +151,8 @@ public:
 
 	// AcquireFrame 으로 받은 프레임을 반납한다. 슬롯이 다시 쓰인다.
 	void ReleaseFrame(Frame* frame);
-	// Retain only an acquired frame (e.g. inside FrameCallback). Release once per retain.
-	// All retained frames must be released before Destroy; reconfiguration waits for them.
+	// 이미 보유한 원본 프레임의 참조만 추가한다. 성공한 횟수만큼 반납한다.
+	// 마지막 반납 이후의 포인터는 재사용하지 않는다. 풀 세대로 이 오용을 판별할 수는 없다.
 	bool RetainFrame(const Frame& frame);
 
 	// true 면 이후 디코딩이 진행되지 않는다. 복구하려면 Destroy 후 재초기화.

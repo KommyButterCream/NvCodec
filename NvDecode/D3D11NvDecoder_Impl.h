@@ -11,6 +11,9 @@
 #include "D3D11NvDecoder.h"
 #include "NvDecConfig.h"
 
+#include <atomic> // for std::atomic_bool
+#include <condition_variable> // for std::condition_variable
+#include <cstdint> // for std::uint32_t, std::uint64_t
 #include <array> // for std::array
 #include <cstddef> // for std::size_t
 #include <memory> // for std::unique_ptr
@@ -96,8 +99,7 @@ public:
 	// =====================================================================
 	Frame* AcquireFrame();
 	void ReleaseFrame(Frame* frame);
-	// Retain only an acquired frame (e.g. inside FrameCallback). Release once per retain.
-	// All retained frames must be released before Destroy; reconfiguration waits for them.
+	// 보유 중인 프레임의 참조만 추가한다. 추가 참조마다 한 번씩 반납한다.
 	bool RetainFrame(const Frame& frame);
 	bool GetSharedOutputPool(D3D11NvDecoder::SharedOutputPool& pool) const;
 
@@ -180,6 +182,7 @@ private:
 		CUdeviceptr bgraBuffer = 0; // BGRA 변환 결과 저장 메모리
 		std::size_t bgraPitch = 0; // 해당 버퍼의 실제 행 간격
 		Frame frame = {}; // 텍스처를 빌려주는 프레임 정보
+		std::uint32_t referenceCount = 0; // m_frameMutex로 보호하는 외부 참조 수
 	};
 
 	// =====================================================================
@@ -230,30 +233,14 @@ private:
 	ErrorCallback m_errorCallback = nullptr;
 	void* m_errorCallbackUserData = nullptr;
 
-	// =====================================================================
-	// 생산 측 — 파싱 / 표시 경로가 쓴다
-	// 래핑하지 않는 단조증가 카운터. 슬롯은 & (count - 1) 로 얻는다.
-	// =====================================================================
-	alignas(64) volatile LONG m_inputSequence = 0;
+	// 출력 생성·획득·풀 조회를 직렬화한다. 반납 경로에서는 획득하지 않는다.
+	mutable std::mutex m_processingMutex;
+	std::uint64_t m_inputSequence = 0;
+	std::uint64_t m_outputSequence = 0;
 
-	// =====================================================================
-	// 소비 측 — AcquireFrame / ReleaseFrame 이 쓴다
-	// =====================================================================
-	alignas(64) volatile LONG m_outputSequence = 0;
-	SRWLOCK m_leaseLock = SRWLOCK_INIT;
-	CONDITION_VARIABLE m_leaseChanged = CONDITION_VARIABLE_INIT;
-	// 참조 수가 1 이상인 출력 슬롯의 개수.
-	volatile LONG m_referencedSlotCount = 0;
-
-	// =====================================================================
-	// 읽기 위주 상태
-	// =====================================================================
-	alignas(64) volatile LONG m_faulted = FALSE;
-	volatile LONG m_reconfiguring = FALSE;
-
-	// 출력 슬롯별 참조 수. AcquireFrame에서 1로 설정하고 RetainFrame/ReleaseFrame에서 증감한다.
-	// 참조 수가 0이 될 때까지 해당 슬롯에는 새 프레임을 쓸 수 없다.
-	alignas(64) volatile LONG m_slotReferenceCounts[kMaxOutputSlotCount] = {};
+	mutable std::mutex m_frameMutex;
+	std::condition_variable m_framesReturned;
+	std::atomic_bool m_faulted = false;
 
 	// 오류 상세를 읽고 쓰는 동안만 사용한다.
 	mutable std::mutex m_errorMutex;

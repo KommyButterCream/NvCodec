@@ -8,13 +8,13 @@
 #include <new> // for std::bad_alloc
 #include <memory> // for std::make_unique
 #include <utility> // for std::move
-#include <cstdint> // for std::int32_t, std::uint32_t
+#include <cstdint> // for std::int32_t, std::uint32_t, std::uint64_t
 #include <cstddef> // for std::size_t
 #include <limits> // for std::numeric_limits
 
 #include "../../D3D11EngineInterface/ID3D11ImmediateContextGate.h"
 #include "ColorSpaceCuda.cuh"
-#include <mutex> // for std::lock_guard, std::mutex
+#include <mutex> // for std::lock_guard, std::unique_lock, std::mutex
 
 namespace
 {
@@ -22,26 +22,6 @@ namespace
 	constexpr std::int32_t kSequenceFailed = 0;
 	constexpr std::int32_t kKeepSurfaceCount = 1;
 
-
-	// 해상도 변경 등의 이유로 Reconfigure 중
-	// Display Callback 이 동시에 호출되어 해제된 리소스에 접근하는 것을 방지
-	class ScopedReconfigureFlag
-	{
-	public:
-		explicit ScopedReconfigureFlag(volatile LONG* flag)
-			: m_flag(flag)
-		{
-			::InterlockedExchange(m_flag, TRUE);
-		}
-
-		~ScopedReconfigureFlag()
-		{
-			::InterlockedExchange(m_flag, FALSE);
-		}
-
-	private:
-		volatile LONG* m_flag = nullptr;
-	};
 
 	inline bool IsPowerOfTwo(uint32_t value)
 	{
@@ -156,15 +136,10 @@ bool D3D11NvDecoder_Impl::Initialize(
 	m_userConfig = config;
 	m_outputSlotCount = config.outputSlotCount;
 
-	::InterlockedExchange(&m_inputSequence, 0);
-	::InterlockedExchange(&m_outputSequence, 0);
-	::InterlockedExchange(&m_faulted, FALSE);
-	::InterlockedExchange(&m_referencedSlotCount, 0);
+	m_inputSequence = 0;
+	m_outputSequence = 0;
+	m_faulted.store(false);
 
-	for (uint32_t slot = 0; slot < kMaxOutputSlotCount; ++slot)
-	{
-		::InterlockedExchange(&m_slotReferenceCounts[slot], 0);
-	}
 
 	// 디코더 생성을 위한 Cuda Driver 초기화, Context 생성/획득,
 	// NVDEC 사용을 위한 ctxLock / Stream / Event / Parser 리소스 생성
@@ -414,13 +389,21 @@ bool D3D11NvDecoder_Impl::CreateOutputSlots()
 
 void D3D11NvDecoder_Impl::DestroyOutputSlots()
 {
-	// 소비자가 프레임을 모두 반납한 뒤 출력 텍스처를 해제한다.
-	::AcquireSRWLockExclusive(&m_leaseLock);
-	while (::ReadAcquire(&m_referencedSlotCount) > 0)
+	// 처리 잠금이 새 획득을 막는다. 기다리는 동안 반납 잠금은 풀린다.
 	{
-		::SleepConditionVariableSRW(&m_leaseChanged, &m_leaseLock, INFINITE, 0);
+		std::unique_lock<std::mutex> frameLock(m_frameMutex);
+		m_framesReturned.wait(frameLock, [this]
+		{
+			for (const auto& output : m_outputSlots)
+			{
+				if (output.referenceCount != 0)
+				{
+					return false;
+				}
+			}
+			return true;
+		});
 	}
-	::ReleaseSRWLockExclusive(&m_leaseLock);
 	// 생성 순서와 반대로 해제한다.
 	// cuGraphicsUnregisterResource 는 D3D11 리소스를 만지므로 게이트가 필요하다.
 	// 호출자가 게이트를 잡은 상태로 부르면 안 된다(재귀 획득 불가).
@@ -441,6 +424,8 @@ void D3D11NvDecoder_Impl::DestroyOutputSlots()
 		m_outputSlots[slot].frame = {};
 		m_outputSlots[slot].frame.slot = slot;
 	}
+	m_inputSequence = 0;
+	m_outputSequence = 0;
 }
 
 bool D3D11NvDecoder_Impl::CreateBGRAStagingBuffers()
@@ -526,6 +511,8 @@ void D3D11NvDecoder_Impl::Destroy()
 	// 큐 펌프를 먼저 멈춘다. 이게 살아 있으면 해체 중인 파서로 패킷이 계속 들어온다.
 	StopDecodeThread();
 
+	std::lock_guard<std::mutex> processingLock(m_processingMutex);
+
 	// 소비자가 멈춘 뒤에 큐를 닫는다.
 	m_inputQueue.reset();
 
@@ -589,18 +576,12 @@ void D3D11NvDecoder_Impl::Destroy()
 
 	m_videoFormatDesc = {};
 	::ZeroMemory(&m_currentVideoFormat, sizeof(m_currentVideoFormat));
-	::InterlockedExchange(&m_inputSequence, 0);
-	::InterlockedExchange(&m_outputSequence, 0);
-	::InterlockedExchange(&m_reconfiguring, FALSE);
-	::InterlockedExchange(&m_referencedSlotCount, 0);
+	m_inputSequence = 0;
+	m_outputSequence = 0;
 	m_outputTextureWidth = 0;
 	m_outputTextureHeight = 0;
 	m_outputSlotCount = 0;
 
-	for (uint32_t slot = 0; slot < kMaxOutputSlotCount; ++slot)
-	{
-		::InterlockedExchange(&m_slotReferenceCounts[slot], 0);
-	}
 
 	m_D3D11Device.Reset();
 
@@ -613,114 +594,77 @@ void D3D11NvDecoder_Impl::Destroy()
 
 int32_t D3D11NvDecoder_Impl::ReconfigureForVideoFormat(CUVIDEOFORMAT* videoFormat)
 {
-	// NVDEC 해상도가 변경되거나 Display Area 가 변경된 경우
-	// Decode 중인 Frame 의 진행 완료를 대기한 후에
-	// 변경된 해상도, Display Area 에 맞추어
-	// 텍스쳐풀, 메모리풀을 삭제 후 Reconfigure 후 텍스쳐풀, 메모리풀을 다시 생성한다.
-
+	// Parse의 처리 잠금 아래에서 이전 풀의 반납을 기다리고 새 설정을 적용한다.
 	if (!m_decoderHandle || !videoFormat)
 	{
 		return kSequenceFailed;
 	}
-
-	ScopedReconfigureFlag reconfigureFlag(&m_reconfiguring);
-
-	if (videoFormat->bit_depth_luma_minus8 != m_currentVideoFormat.bit_depth_luma_minus8 ||
+	if (videoFormat->codec != m_currentVideoFormat.codec ||
+		videoFormat->chroma_format != m_currentVideoFormat.chroma_format ||
+		videoFormat->bit_depth_luma_minus8 != m_currentVideoFormat.bit_depth_luma_minus8 ||
 		videoFormat->bit_depth_chroma_minus8 != m_currentVideoFormat.bit_depth_chroma_minus8)
 	{
 		return kSequenceFailed;
 	}
-
-	if (videoFormat->chroma_format != m_currentVideoFormat.chroma_format)
+	if (videoFormat->coded_width > m_videoFormatDesc.maxCodedWidth ||
+		videoFormat->coded_height > m_videoFormatDesc.maxCodedHeight)
 	{
+		CheckHResult(E_INVALIDARG, "Reconfigure: exceeds decoder capacity", NvDecErrorCode::ReconfigureFailed);
 		return kSequenceFailed;
 	}
-
-	const bool isDecodeResChange = !(videoFormat->coded_width == m_currentVideoFormat.coded_width && videoFormat->coded_height == m_currentVideoFormat.coded_height);
-	const bool isDisplayRectChange =
-		!(videoFormat->display_area.bottom == m_currentVideoFormat.display_area.bottom &&
-			videoFormat->display_area.top == m_currentVideoFormat.display_area.top &&
-			videoFormat->display_area.left == m_currentVideoFormat.display_area.left &&
-			videoFormat->display_area.right == m_currentVideoFormat.display_area.right);
-
-	if (!isDecodeResChange && isDisplayRectChange)
+	const bool resolutionChanged = videoFormat->coded_width != m_currentVideoFormat.coded_width ||
+		videoFormat->coded_height != m_currentVideoFormat.coded_height;
+	const auto& previous = m_currentVideoFormat.display_area;
+	const auto& next = videoFormat->display_area;
+	const bool displayChanged = next.left != previous.left || next.top != previous.top ||
+		next.right != previous.right || next.bottom != previous.bottom;
+	const bool surfacesChanged = videoFormat->min_num_decode_surfaces > m_videoFormatDesc.decodeSurfaceCount;
+	if (!resolutionChanged && !displayChanged && !surfacesChanged)
 	{
-		// Display Rectangle 만 변경된 경우
-		// VideoFormatDesc 만 업데이트 하고 종료
-		m_videoFormatDesc.lumaWidth = videoFormat->display_area.right - videoFormat->display_area.left;
-		m_videoFormatDesc.lumaHeight = videoFormat->display_area.bottom - videoFormat->display_area.top;
 		m_currentVideoFormat = *videoFormat;
 		return kKeepSurfaceCount;
 	}
-
-	if (!isDecodeResChange)
-	{
-		// Decoder 해상도가 변경되지 않은 경우라면
-		// m_currentVideoFormat 만 갱신하고 종료
-		m_currentVideoFormat = *videoFormat;
-		return kKeepSurfaceCount;
-	}
-
-
-	// 여기까지 온 경우라면 디코더 해상도가 변경된 경우
-	// 리소스를 해제할 예정이므로 디코딩 중인 모든 프레임이 끝날 때까지 대기
-	WaitForAllSlotGpuWork();
-
 	ScopedCudaContext cudaContext(*this);
 	if (!cudaContext.IsActive())
 	{
 		return kSequenceFailed;
 	}
-
-	// 리소스 해제
+	WaitForAllSlotGpuWork();
 	DestroyOutputSlots();
 	DestroyBGRAStagingBuffers();
-
-	// VideoFormatDesc 업데이트
-	m_videoFormatDesc.codedWidth = videoFormat->coded_width;
-	m_videoFormatDesc.codedHeight = videoFormat->coded_height;
-	m_videoFormatDesc.lumaWidth = videoFormat->display_area.right - videoFormat->display_area.left;
-	m_videoFormatDesc.lumaHeight = videoFormat->display_area.bottom - videoFormat->display_area.top;
-	if (m_videoFormatDesc.decodeSurfaceCount < videoFormat->min_num_decode_surfaces)
+	VideoFormatDesc updated = m_videoFormatDesc;
+	updated.codedWidth = videoFormat->coded_width;
+	updated.codedHeight = videoFormat->coded_height;
+	updated.lumaWidth = static_cast<std::uint32_t>(next.right - next.left);
+	updated.lumaHeight = static_cast<std::uint32_t>(next.bottom - next.top);
+	if (surfacesChanged)
 	{
-		m_videoFormatDesc.decodeSurfaceCount = videoFormat->min_num_decode_surfaces;
+		updated.decodeSurfaceCount = videoFormat->min_num_decode_surfaces;
 	}
-
-	// Cuda NVDEC Reconfigure 옵션 설정 후 Reconfigure 수행
-	CUVIDRECONFIGUREDECODERINFO reconfigureParameters = {};
-	reconfigureParameters.ulWidth = m_videoFormatDesc.codedWidth;
-	reconfigureParameters.ulHeight = m_videoFormatDesc.codedHeight;
-	// SDK 안에서 타입이 어긋나 있다. CUVIDEOFORMAT::display_area 는 int 이고
-	// CUVIDRECONFIGUREDECODERINFO::display_area 는 short 다. 축소 변환을
-	// 명시해 둔다 — 표시 좌표가 32767 을 넘을 일은 없다(NVDEC 최대 해상도가
-	// 8192 급이다). 암묵 변환으로 두면 /W4 에서 매번 경고가 난다.
-	reconfigureParameters.display_area.left = static_cast<short>(videoFormat->display_area.left);
-	reconfigureParameters.display_area.top = static_cast<short>(videoFormat->display_area.top);
-	reconfigureParameters.display_area.right = static_cast<short>(videoFormat->display_area.right);
-	reconfigureParameters.display_area.bottom = static_cast<short>(videoFormat->display_area.bottom);
-	reconfigureParameters.ulTargetWidth = m_videoFormatDesc.codedWidth;
-	reconfigureParameters.ulTargetHeight = m_videoFormatDesc.codedHeight;
-	reconfigureParameters.ulNumDecodeSurfaces = m_videoFormatDesc.decodeSurfaceCount;
-
-	if (!CheckCudaResult(cuvidReconfigureDecoder(m_decoderHandle, &reconfigureParameters), "cuvidReconfigureDecoder", NvDecErrorCode::ReconfigureFailed))
+	CUVIDRECONFIGUREDECODERINFO parameters = {};
+	parameters.ulWidth = updated.codedWidth;
+	parameters.ulHeight = updated.codedHeight;
+	parameters.ulTargetWidth = updated.lumaWidth;
+	parameters.ulTargetHeight = updated.lumaHeight;
+	parameters.ulNumDecodeSurfaces = updated.decodeSurfaceCount;
+	parameters.display_area.left = static_cast<short>(next.left);
+	parameters.display_area.top = static_cast<short>(next.top);
+	parameters.display_area.right = static_cast<short>(next.right);
+	parameters.display_area.bottom = static_cast<short>(next.bottom);
+	if (!CheckCudaResult(cuvidReconfigureDecoder(m_decoderHandle, &parameters),
+		"cuvidReconfigureDecoder", NvDecErrorCode::ReconfigureFailed))
 	{
 		return kSequenceFailed;
 	}
-
-	// 새로운 해상도에 맞추어 리소스 재생성
+	m_videoFormatDesc = updated;
 	if (!CreateOutputSlots() || !CreateBGRAStagingBuffers())
 	{
 		DestroyOutputSlots();
 		DestroyBGRAStagingBuffers();
 		return kSequenceFailed;
 	}
-
-	// 기타 정보 재생성
 	m_currentVideoFormat = *videoFormat;
-	m_inputSequence = 0;
-	m_outputSequence = 0;
-
-	return m_videoFormatDesc.decodeSurfaceCount;
+	return static_cast<std::int32_t>(updated.decodeSurfaceCount);
 }
 
 // =============================================================================
@@ -833,6 +777,9 @@ bool D3D11NvDecoder_Impl::Parse(
 	bool endOfStream,
 	bool discontinuity)
 {
+	// NVDEC 콜백도 같은 처리 잠금 범위에서 실행한다.
+	std::lock_guard<std::mutex> processingLock(m_processingMutex);
+
 	// 압축 패킷을 파서에 전달한다. 처리 실패 후에는 재초기화가 필요하다.
 	if (!m_parserHandle || (!data && size > 0))
 	{
@@ -994,7 +941,19 @@ int32_t D3D11NvDecoder_Impl::OnVideoSequence(CUVIDEOFORMAT* videoFormat)
 		return kSequenceFailed;
 	}
 
+	if (display.right > (std::numeric_limits<short>::max)() ||
+		display.bottom > (std::numeric_limits<short>::max)())
+	{
+		CheckHResult(E_INVALIDARG, "OnVideoSequence: display area", NvDecErrorCode::DecodeFailed);
+		return kSequenceFailed;
+	}
+
 	const int32_t decodeSurfaceCount = videoFormat->min_num_decode_surfaces;
+	if (decodeSurfaceCount <= 0 || static_cast<std::uint32_t>(decodeSurfaceCount) > m_userConfig.maxDecodeSurfaces)
+	{
+		CheckHResult(E_INVALIDARG, "OnVideoSequence: decode surface count", NvDecErrorCode::DecodeFailed);
+		return kSequenceFailed;
+	}
 
 	CUVIDDECODECAPS decodeCaps = {};
 	decodeCaps.eCodecType = videoFormat->codec;
@@ -1077,7 +1036,11 @@ int32_t D3D11NvDecoder_Impl::OnVideoSequence(CUVIDEOFORMAT* videoFormat)
 	decodeCreateInfo.OutputFormat = videoFormatDesc.outputFormat;
 	decodeCreateInfo.DeinterlaceMode = videoFormatDesc.interlaceMode;
 	decodeCreateInfo.ulNumOutputSurfaces = 2;
-	decodeCreateInfo.ulTargetWidth = videoFormatDesc.codedWidth;
+	decodeCreateInfo.display_area.left = static_cast<short>(videoFormat->display_area.left);
+	decodeCreateInfo.display_area.top = static_cast<short>(videoFormat->display_area.top);
+	decodeCreateInfo.display_area.right = static_cast<short>(videoFormat->display_area.right);
+	decodeCreateInfo.display_area.bottom = static_cast<short>(videoFormat->display_area.bottom);
+	decodeCreateInfo.ulTargetWidth = videoFormatDesc.lumaWidth;
 	decodeCreateInfo.ulTargetHeight = videoFormatDesc.lumaHeight;
 	decodeCreateInfo.vidLock = m_videoContextLock;
 	decodeCreateInfo.ulCreationFlags = cudaVideoCreate_PreferCUVID;
@@ -1136,11 +1099,6 @@ int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo)
 		return 0;
 	}
 
-	// Reconfigure 가 수행 중이라면 버퍼 초기화가 수행되므로 함수를 그냥 빠져나가도록 한다.
-	if (::ReadAcquire(&m_reconfiguring) == TRUE)
-	{
-		return 0;
-	}
 
 	ScopedCudaContext cudaContext(*this);
 	if (!cudaContext.IsActive())
@@ -1162,8 +1120,8 @@ int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo)
 	bool keyedMutexHeld = false;
 	bool frameReady = false;
 	uint32_t slot = 0;
-	LONG currentWrite = 0;
-	LONG currentRead = 0;
+	std::uint64_t currentWrite = 0;
+	std::uint64_t currentRead = 0;
 	CUarray cuArrayTexture = nullptr;
 	CUDA_MEMCPY2D copy = {};
 
@@ -1184,17 +1142,14 @@ int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo)
 	}
 	mappedVideoFrame = true;
 
-	// Atomic 하게 Current Write, Read Pos 를 읽어온다.
-	currentWrite = ::ReadAcquire(&m_inputSequence);
-	currentRead = ::ReadAcquire(&m_outputSequence);
-	if ((currentWrite - currentRead) >= static_cast<LONG>(m_outputSlotCount))
+	// Parse의 처리 잠금 아래에서 미수신 출력 순번을 갱신한다.
+	currentWrite = m_inputSequence;
+	currentRead = m_outputSequence;
+	if (currentWrite - currentRead >= m_outputSlotCount)
 	{
-		// 앱이 가져가지 않아 링이 한 바퀴 찼다. 오래된 것을 버리고 진행한다.
-		const LONG skipTo = currentWrite - static_cast<LONG>(m_outputSlotCount) + 1;
-		::InterlockedExchange(&m_outputSequence, skipTo);
+		m_outputSequence = currentWrite - m_outputSlotCount + 1;
 	}
-
-	slot = static_cast<uint32_t>(currentWrite) & (m_outputSlotCount - 1U);
+	slot = static_cast<std::uint32_t>(currentWrite & (m_outputSlotCount - 1U));
 
 	// 앱이 아직 이 슬롯을 들고 있으면 덮어쓸 수 없다.
 	// 여기서 덮어쓰면 앱이 렌더링 중인 텍스처가 찢어진다.
@@ -1326,7 +1281,7 @@ cleanup:
 	if (frameReady && result > 0)
 	{
 		m_outputSlots[slot].frame.timestamp = displayInfo->timestamp;
-		::InterlockedIncrement(&m_inputSequence);
+		++m_inputSequence;
 	}
 	return result;
 }
@@ -1337,101 +1292,116 @@ cleanup:
 
 D3D11NvDecoder_Impl::Frame* D3D11NvDecoder_Impl::AcquireFrame()
 {
-	// 준비된 프레임을 하나 꺼낸다.
-	// 돌려준 슬롯은 ReleaseFrame 이 불릴 때까지 디코더가 덮어쓰지 않는다.
-	if (IsFaulted() || m_outputSlotCount == 0)
+	// 슬롯 선택부터 참조 확보까지 생산자와 직렬화한다.
+	std::unique_lock<std::mutex> processingLock(m_processingMutex);
+	if (IsFaulted() || m_outputSlotCount == 0 || m_outputSequence == m_inputSequence)
 	{
 		return nullptr;
 	}
-
-	LONG currentWrite = ::ReadAcquire(&m_inputSequence);
-	LONG currentRead = ::ReadAcquire(&m_outputSequence);
-
-	if (currentRead >= currentWrite)
+	bool skippedOutput = false;
+	const std::uint64_t lag = m_inputSequence - m_outputSequence;
+	const std::uint64_t maxLag = m_userConfig.maxOutputLagFrames;
+	if (maxLag != 0 && lag > maxLag)
 	{
-		return nullptr;
+		m_outputSequence = m_inputSequence - 1;
+		skippedOutput = true;
 	}
-
-	// 앱이 못 따라가 밀렸으면 최신 쪽으로 건너뛴다.
-	// 라이브 영상에서는 오래된 프레임을 전달하는 것보다 버리는 편이 낫다.
-	const LONG lag = currentWrite - currentRead;
-	const LONG maxLag = static_cast<LONG>(m_userConfig.maxOutputLagFrames);
-	if (maxLag > 0 && lag > maxLag)
+	const std::uint32_t slot = static_cast<std::uint32_t>(m_outputSequence & (m_outputSlotCount - 1U));
+	auto& output = m_outputSlots[slot];
+	bool acquired = false;
 	{
-		const LONG skipTarget = currentWrite - 1;
-		const LONG skipped = skipTarget - currentRead;
-		if (skipped > 0)
+		std::lock_guard<std::mutex> frameLock(m_frameMutex);
+		if (output.referenceCount == 0)
 		{
-			::InterlockedExchange(&m_outputSequence, skipTarget);
-			currentRead = skipTarget;
-			InvokeErrorCallback(NvDecErrorCode::OutputNotConsumed);
+			output.referenceCount = 1;
+			acquired = true;
 		}
 	}
-
-	const uint32_t slot = static_cast<uint32_t>(currentRead) & (m_outputSlotCount - 1U);
-
-	// 이 슬롯을 앱이 이미 들고 있으면 안 된다. 링 장부가 어긋났다는 뜻이다.
-	if (IsSlotReferenced(slot))
+	if (!acquired)
 	{
+		processingLock.unlock();
 		EnterFaultedState(NvDecErrorCode::DisplayFailed, E_UNEXPECTED, "AcquireFrame: referenced slot");
 		return nullptr;
 	}
-
-	// Decode 완료 이벤트를 기다린 후에 넘긴다.
-	if (m_outputSlots[slot].decodeCompleteEvent)
+	bool ready = false;
 	{
 		ScopedCudaContext cudaContext(*this);
-		if (!cudaContext.IsActive())
+		if (cudaContext.IsActive())
 		{
-			EnterFaultedState(NvDecErrorCode::DisplayFailed);
-			return nullptr;
-		}
-
-		if (!CheckCudaResult(cuEventSynchronize(m_outputSlots[slot].decodeCompleteEvent), "cuEventSynchronize", NvDecErrorCode::DisplayFailed))
-		{
-			EnterFaultedState(NvDecErrorCode::DisplayFailed);
-			return nullptr;
+			if (!output.decodeCompleteEvent)
+			{
+				CheckHResult(E_UNEXPECTED, "AcquireFrame: completion event", NvDecErrorCode::DisplayFailed);
+			}
+			else
+			{
+				ready = CheckCudaResult(cuEventSynchronize(output.decodeCompleteEvent),
+					"cuEventSynchronize", NvDecErrorCode::DisplayFailed);
+			}
 		}
 	}
-
-	::InterlockedExchange(&m_slotReferenceCounts[slot], 1);
-	::InterlockedIncrement(&m_referencedSlotCount);
-	::InterlockedIncrement(&m_outputSequence);
-
-	m_outputSlots[slot].frame.slot = slot;
-	return &m_outputSlots[slot].frame;
+	if (!ready)
+	{
+		ReleaseFrame(&output.frame);
+		processingLock.unlock();
+		EnterFaultedState(NvDecErrorCode::DisplayFailed);
+		return nullptr;
+	}
+	++m_outputSequence;
+	Frame* frame = &output.frame;
+	processingLock.unlock();
+	if (skippedOutput)
+	{
+		InvokeErrorCallback(NvDecErrorCode::OutputNotConsumed);
+	}
+	return frame;
 }
 
 void D3D11NvDecoder_Impl::ReleaseFrame(Frame* frame)
 {
+	// 외부 주소를 역참조하기 전에 이 풀의 원본인지 확인한다.
 	if (!frame)
 	{
 		return;
 	}
-
-	const uint32_t slot = frame->slot;
-	if (slot >= m_outputSlotCount || frame != &m_outputSlots[slot].frame)
+	HRESULT failure = E_INVALIDARG;
+	const char* operation = "ReleaseFrame: foreign frame";
+	bool returned = false;
+	bool becameFree = false;
 	{
-		CheckHResult(E_INVALIDARG, "ReleaseFrame: foreign frame");
+		std::lock_guard<std::mutex> frameLock(m_frameMutex);
+		for (auto& output : m_outputSlots)
+		{
+			if (&output.frame != frame)
+			{
+				continue;
+			}
+			if (output.referenceCount == 0)
+			{
+				failure = E_UNEXPECTED;
+				operation = "ReleaseFrame: already released";
+				break;
+			}
+			if (output.frame.poolGeneration != m_outputPoolGeneration)
+			{
+				failure = E_UNEXPECTED;
+				operation = "ReleaseFrame: generation";
+				break;
+			}
+			--output.referenceCount;
+			returned = true;
+			becameFree = output.referenceCount == 0;
+			break;
+		}
+	}
+	if (!returned)
+	{
+		CheckHResult(failure, operation);
 		return;
 	}
-
-	::AcquireSRWLockExclusive(&m_leaseLock);
-	const LONG refs = ::ReadAcquire(&m_slotReferenceCounts[slot]);
-	if (refs > 0)
+	if (becameFree)
 	{
-		::InterlockedDecrement(&m_slotReferenceCounts[slot]);
-		if (refs == 1)
-		{
-			::InterlockedDecrement(&m_referencedSlotCount);
-		}
-		::WakeAllConditionVariable(&m_leaseChanged);
+		m_framesReturned.notify_all();
 	}
-	else
-	{
-		CheckHResult(E_UNEXPECTED, "ReleaseFrame: already released");
-	}
-	::ReleaseSRWLockExclusive(&m_leaseLock);
 }
 
 // =============================================================================
@@ -1444,24 +1414,21 @@ void D3D11NvDecoder_Impl::ReleaseFrame(Frame* frame)
 
 bool D3D11NvDecoder_Impl::IsFaulted() const
 {
-	return ::ReadAcquire(&m_faulted) == TRUE;
+	return m_faulted.load();
 }
 
 bool D3D11NvDecoder_Impl::IsSlotReferenced(uint32_t slot) const
 {
-	if (slot >= kMaxOutputSlotCount)
-	{
-		return false;
-	}
-
-	return ::ReadAcquire(&m_slotReferenceCounts[slot]) > 0;
+	std::lock_guard<std::mutex> frameLock(m_frameMutex);
+	return slot < kMaxOutputSlotCount && m_outputSlots[slot].referenceCount != 0;
 }
 
 // 렌더러가 공유 출력 텍스처를 한 번씩 열어 등록할 수 있도록 풀 정보를 반환한다.
 // 픽셀 복사나 핸들 소유권 이전은 하지 않는다. legacy 핸들이므로 소비자가 CloseHandle하면 안 된다.
-// 프레임 콜백 안이나 파싱이 정지된 상태에서 호출해야 풀 재생성과 겹치지 않는다.
+// 공유 자원을 여는 동안 유효한 프레임 참조를 유지해야 풀 세대가 바뀌지 않는다.
 bool D3D11NvDecoder_Impl::GetSharedOutputPool(D3D11NvDecoder::SharedOutputPool& pool) const
 {
+	std::lock_guard<std::mutex> processingLock(m_processingMutex);
 	// 이전 호출의 슬롯 수, 세대 번호, 핸들이 결과에 남지 않도록 초기화한다.
 	pool = {};
 
@@ -1492,35 +1459,25 @@ bool D3D11NvDecoder_Impl::GetSharedOutputPool(D3D11NvDecoder::SharedOutputPool& 
 	return true;
 }
 
-// 이미 AcquireFrame한 출력 슬롯의 참조를 하나 추가해 콜백 밖에서도 프레임을 유지한다.
-// 픽셀 복사나 COM AddRef가 아니라 슬롯 재사용을 막는 참조다.
-// 성공한 호출마다 원래 Frame 포인터로 ReleaseFrame을 한 번 호출해야 한다.
 bool D3D11NvDecoder_Impl::RetainFrame(const Frame& frame)
 {
-	const uint32_t slot = frame.slot;
-
-	// ReleaseFrame과 검사/증가를 직렬화해 마지막 반납과 참조 추가가 엇갈리지 않게 한다.
-	::AcquireSRWLockExclusive(&m_leaseLock);
-
-	// 슬롯 범위를 먼저 확인해 아래 배열 접근이 유효한지 보장한다.
-	const bool valid = slot < m_outputSlotCount &&
-		// 이 디코더가 보관한 원본 Frame만 허용한다. 구조체를 복사한 사본은 허용하지 않는다.
-		&frame == &m_outputSlots[slot].frame &&
-		// 현재 출력 풀에 속하는 프레임인지 확인한다.
-		frame.poolGeneration == m_outputPoolGeneration &&
-		// 이미 획득한 프레임만 유지할 수 있다. 반납이 끝난 슬롯을 다시 획득하는 함수가 아니다.
-		::ReadAcquire(&m_slotReferenceCounts[slot]) > 0;
-
-	// 기존 참조가 있으므로 참조 중인 슬롯의 총개수는 바꾸지 않고, 이 슬롯의 참조 수만 늘린다.
-	if (valid)
+	// 이미 보유한 원본 프레임의 참조만 추가한다.
+	std::lock_guard<std::mutex> frameLock(m_frameMutex);
+	for (auto& output : m_outputSlots)
 	{
-		::InterlockedIncrement(&m_slotReferenceCounts[slot]);
+		if (&output.frame != &frame)
+		{
+			continue;
+		}
+		if (output.referenceCount == 0 || output.frame.poolGeneration != m_outputPoolGeneration ||
+			output.referenceCount == (std::numeric_limits<std::uint32_t>::max)())
+		{
+			return false;
+		}
+		++output.referenceCount;
+		return true;
 	}
-
-	::ReleaseSRWLockExclusive(&m_leaseLock);
-
-	// true일 때만 추가 참조를 확보했으며, 호출자에게 반납 책임이 생긴다.
-	return valid;
+	return false;
 }
 
 void D3D11NvDecoder_Impl::ClearError()
@@ -1613,7 +1570,7 @@ void D3D11NvDecoder_Impl::EnterFaultedState(
 	{
 		std::lock_guard<std::mutex> lock(m_errorMutex);
 
-		if (::ReadAcquire(&m_faulted) != FALSE)
+		if (m_faulted.load())
 		{
 			return;
 		}
@@ -1631,7 +1588,7 @@ void D3D11NvDecoder_Impl::EnterFaultedState(
 		}
 
 		reportedCode = m_lastErrorInfo.code;
-		::InterlockedExchange(&m_faulted, TRUE);
+		m_faulted.store(true);
 	}
 
 	// 워커에서도 호출하므로 입력 대기를 깨우되 스레드 합류는 하지 않는다.

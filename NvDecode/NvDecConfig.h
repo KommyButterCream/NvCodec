@@ -3,21 +3,21 @@
 #include <stdint.h>
 #include <stddef.h>
 
-// 코덱은 H.264 고정이다. 엔코더와 짝을 맞춘다.
+// H.264 / 8비트 / YUV 4:2:0 / 프로그레시브 입력을 지원한다.
+// 색상 변환은 현재 인코더에 맞춘 BT.709 전체 범위 NV12를 전제로 한다.
 
-// 디코더가 앱에 통지하는 오류 종류.
-// OutputPoolExhausted / OutputNotConsumed 는 프레임 유실이고 디코딩은 계속된다.
-// 나머지는 파이프라인이 정지(faulted)했음을 의미한다.
+// 출력 부족·지연은 프레임을 건너뛰고 계속 처리한다.
+// 파싱·디코딩·출력 처리·재설정 실패는 세션을 오류 상태로 전환한다.
 enum class NvDecErrorCode : uint32_t
 {
 	None = 0,
-	OutputPoolExhausted,  // 앱이 ReleaseFrame 을 하지 않아 쓸 슬롯이 없다 (프레임 유실)
-	OutputNotConsumed,    // 앱이 AcquireFrame 을 하지 않아 밀린 프레임을 건너뛰었다
-	ParseFailed,          // cuvidParseVideoData 실패. 비트스트림이 깨졌을 수 있다
-	DecodeFailed,         // cuvidDecodePicture 실패
-	DisplayFailed,        // 디코딩 결과를 텍스처로 옮기지 못했다 (프레임 유실)
-	ReconfigureFailed,    // 해상도 변경 처리 실패 (복구 불가)
-	DecoderFaulted,       // 실패가 연속 누적되어 세션을 포기
+	OutputPoolExhausted, // 출력 슬롯 또는 공유 텍스처 접근권을 확보하지 못함
+	OutputNotConsumed,  // 소비자가 가져가지 않은 오래된 출력을 건너뜀
+	ParseFailed,        // 비트스트림 파싱 실패
+	DecodeFailed,       // 지원하지 않는 입력 또는 디코더 생성·디코딩 실패
+	DisplayFailed,      // 디코딩 결과의 변환·복사·출력 처리 실패
+	ReconfigureFailed,  // 스트림 변경에 따른 재설정 실패
+	DecoderFaulted,     // 기타 복구 불가능한 내부 오류
 };
 
 // 디코더에 넣는 비트스트림 한 덩어리.
@@ -71,6 +71,4 @@ struct NvDecConfig
 	// NVDEC 파서가 관리할 디코드 서페이스 상한.
 	uint32_t maxDecodeSurfaces = 20;
 
-	// 이만큼 연속으로 프레임을 잃으면 세션을 포기하고 통지한다.
-	uint32_t maxConsecutiveLostFrames = 32;
 };

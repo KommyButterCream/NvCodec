@@ -7,8 +7,7 @@
 #include <cudaD3D11.h>
 #include <malloc.h>
 #include <stdio.h> // for printf_s, fopen_s, fwrite
-#include <math.h>
-
+#include <cstdint> // for std::int32_t
 
 #include "../../D3D11EngineInterface/ID3D11ImmediateContextGate.h"
 #include "ColorSpaceCuda.cuh"
@@ -68,6 +67,10 @@ inline bool CheckNvDecodeAPICall(
 
 namespace
 {
+	// NVDEC 시퀀스 콜백의 반환 규약이다.
+	constexpr std::int32_t kSequenceFailed = 0;
+	constexpr std::int32_t kKeepSurfaceCount = 1;
+
 	// Cuda Context Push/Pop 누락/불일치 방지 하기 위한 RAII Class
 	// Cuda Driver API 사용 시 Thread 마다 Current Context 를 직접 관리해야 한다.
 	class ScopedCudaContext
@@ -118,26 +121,6 @@ namespace
 	inline bool IsPowerOfTwo(uint32_t value)
 	{
 		return value != 0 && (value & (value - 1)) == 0;
-	}
-
-	float GetChromaHeightFactor(cudaVideoSurfaceFormat eSurfaceFormat)
-	{
-		float factor = 0.5f;
-		switch (eSurfaceFormat)
-		{
-		case cudaVideoSurfaceFormat_NV12:
-		case cudaVideoSurfaceFormat_P016:
-			factor = 0.5f;
-			break;
-		case cudaVideoSurfaceFormat_YUV444:
-		case cudaVideoSurfaceFormat_YUV444_16Bit:
-		case cudaVideoSurfaceFormat_NV16:
-		case cudaVideoSurfaceFormat_P216:
-			factor = 1.0f;
-			break;
-		}
-
-		return factor;
 	}
 }
 // =============================================================================
@@ -201,7 +184,6 @@ bool D3D11NvDecoder_Impl::Initialize(
 	::InterlockedExchange(&m_inputSequence, 0);
 	::InterlockedExchange(&m_outputSequence, 0);
 	::InterlockedExchange(&m_faulted, FALSE);
-	::InterlockedExchange(&m_consecutiveLostFrames, 0);
 	::InterlockedExchange(&m_referencedSlotCount, 0);
 
 	for (uint32_t slot = 0; slot < kMaxOutputSlotCount; ++slot)
@@ -693,7 +675,7 @@ int32_t D3D11NvDecoder_Impl::ReconfigureForVideoFormat(CUVIDEOFORMAT* videoForma
 
 	if (!m_decoderHandle || !videoFormat)
 	{
-		return static_cast<int32_t>(SequenceResult::Failed);
+		return kSequenceFailed;
 	}
 
 	ScopedReconfigureFlag reconfigureFlag(&m_reconfiguring);
@@ -701,12 +683,12 @@ int32_t D3D11NvDecoder_Impl::ReconfigureForVideoFormat(CUVIDEOFORMAT* videoForma
 	if (videoFormat->bit_depth_luma_minus8 != m_currentVideoFormat.bit_depth_luma_minus8 ||
 		videoFormat->bit_depth_chroma_minus8 != m_currentVideoFormat.bit_depth_chroma_minus8)
 	{
-		return static_cast<int32_t>(SequenceResult::Failed);
+		return kSequenceFailed;
 	}
 
 	if (videoFormat->chroma_format != m_currentVideoFormat.chroma_format)
 	{
-		return static_cast<int32_t>(SequenceResult::Failed);
+		return kSequenceFailed;
 	}
 
 	const bool isDecodeResChange = !(videoFormat->coded_width == m_currentVideoFormat.coded_width && videoFormat->coded_height == m_currentVideoFormat.coded_height);
@@ -722,9 +704,8 @@ int32_t D3D11NvDecoder_Impl::ReconfigureForVideoFormat(CUVIDEOFORMAT* videoForma
 		// VideoFormatDesc 만 업데이트 하고 종료
 		m_videoFormatDesc.lumaWidth = videoFormat->display_area.right - videoFormat->display_area.left;
 		m_videoFormatDesc.lumaHeight = videoFormat->display_area.bottom - videoFormat->display_area.top;
-		m_videoFormatDesc.chromaHeight = static_cast<uint32_t>(ceil(m_videoFormatDesc.lumaHeight * GetChromaHeightFactor(m_videoFormatDesc.outputFormat)));
 		m_currentVideoFormat = *videoFormat;
-		return static_cast<int32_t>(SequenceResult::KeepSurfaceCount);
+		return kKeepSurfaceCount;
 	}
 
 	if (!isDecodeResChange)
@@ -732,7 +713,7 @@ int32_t D3D11NvDecoder_Impl::ReconfigureForVideoFormat(CUVIDEOFORMAT* videoForma
 		// Decoder 해상도가 변경되지 않은 경우라면
 		// m_currentVideoFormat 만 갱신하고 종료
 		m_currentVideoFormat = *videoFormat;
-		return static_cast<int32_t>(SequenceResult::KeepSurfaceCount);
+		return kKeepSurfaceCount;
 	}
 
 
@@ -743,7 +724,7 @@ int32_t D3D11NvDecoder_Impl::ReconfigureForVideoFormat(CUVIDEOFORMAT* videoForma
 	ScopedCudaContext cudaContext(m_cudaContext);
 	if (!cudaContext.IsActive())
 	{
-		return static_cast<int32_t>(SequenceResult::Failed);
+		return kSequenceFailed;
 	}
 
 	// 리소스 해제
@@ -755,7 +736,6 @@ int32_t D3D11NvDecoder_Impl::ReconfigureForVideoFormat(CUVIDEOFORMAT* videoForma
 	m_videoFormatDesc.codedHeight = videoFormat->coded_height;
 	m_videoFormatDesc.lumaWidth = videoFormat->display_area.right - videoFormat->display_area.left;
 	m_videoFormatDesc.lumaHeight = videoFormat->display_area.bottom - videoFormat->display_area.top;
-	m_videoFormatDesc.chromaHeight = static_cast<uint32_t>(ceil(m_videoFormatDesc.lumaHeight * GetChromaHeightFactor(m_videoFormatDesc.outputFormat)));
 	if (m_videoFormatDesc.decodeSurfaceCount < videoFormat->min_num_decode_surfaces)
 	{
 		m_videoFormatDesc.decodeSurfaceCount = videoFormat->min_num_decode_surfaces;
@@ -779,7 +759,7 @@ int32_t D3D11NvDecoder_Impl::ReconfigureForVideoFormat(CUVIDEOFORMAT* videoForma
 
 	if (!NVDEC_API_CALL(cuvidReconfigureDecoder(m_decoderHandle, &reconfigureParameters)))
 	{
-		return static_cast<int32_t>(SequenceResult::Failed);
+		return kSequenceFailed;
 	}
 
 	// 새로운 해상도에 맞추어 리소스 재생성
@@ -787,7 +767,7 @@ int32_t D3D11NvDecoder_Impl::ReconfigureForVideoFormat(CUVIDEOFORMAT* videoForma
 	{
 		DestroyOutputSlots();
 		DestroyBGRAStagingBuffers();
-		return static_cast<int32_t>(SequenceResult::Failed);
+		return kSequenceFailed;
 	}
 
 	// 기타 정보 재생성
@@ -908,12 +888,15 @@ void D3D11NvDecoder_Impl::SetErrorCallback(ErrorCallback callback, void* userDat
 // 비트스트림 투입
 // =============================================================================
 
-bool D3D11NvDecoder_Impl::Parse(const uint8_t* data, uint32_t size, uint64_t timestamp,
-	bool endOfPicture, bool endOfStream, bool discontinuity)
+bool D3D11NvDecoder_Impl::Parse(
+	const uint8_t* data,
+	uint32_t size,
+	uint64_t timestamp,
+	bool endOfPicture,
+	bool endOfStream,
+	bool discontinuity)
 {
-	// Decode Thread 가 호출하는 Decode Request 함수.
-	// 이후 VideoSequenceCallback -> PictureDecodeCallback -> PictureDisplayCallback
-	// 순서로 콜백이 호출된다.
+	// 압축 패킷을 파서에 전달한다. 처리 실패 후에는 재초기화가 필요하다.
 	if (!m_parserHandle || (!data && size > 0))
 	{
 		return false;
@@ -931,20 +914,28 @@ bool D3D11NvDecoder_Impl::Parse(const uint8_t* data, uint32_t size, uint64_t tim
 	packet.flags = CUVID_PKT_TIMESTAMP;
 
 	if (endOfPicture)
+	{
 		packet.flags |= CUVID_PKT_ENDOFPICTURE;
+	}
+
 	if (endOfStream)
+	{
 		packet.flags |= CUVID_PKT_ENDOFSTREAM;
+	}
+
 	if (discontinuity)
+	{
 		packet.flags |= CUVID_PKT_DISCONTINUITY;
+	}
 
 	if (!NVDEC_API_CALL(cuvidParseVideoData(m_parserHandle, &packet)))
 	{
-		// 비트스트림이 깨졌을 수 있다. 파이프라인은 유지하고 앱에 알린다.
-		RecordLostFrame(NvDecErrorCode::ParseFailed);
+		// 파서 콜백이 먼저 오류 상태를 설정했다면 중복 통지하지 않는다.
+		EnterFaultedState(NvDecErrorCode::ParseFailed);
 		return false;
 	}
 
-	return true;
+	return !IsFaulted();
 }
 
 // =============================================================================
@@ -953,17 +944,62 @@ bool D3D11NvDecoder_Impl::Parse(const uint8_t* data, uint32_t size, uint64_t tim
 
 int32_t CUDAAPI D3D11NvDecoder_Impl::VideoSequenceCallback(void* userData, CUVIDEOFORMAT* format)
 {
-	return reinterpret_cast<D3D11NvDecoder_Impl*>(userData)->OnVideoSequence(format);
+	// 시퀀스 처리 실패를 세션 오류와 파서 실패로 전달한다.
+	auto* decoder = static_cast<D3D11NvDecoder_Impl*>(userData);
+
+	if (!decoder || decoder->IsFaulted())
+	{
+		return kSequenceFailed;
+	}
+
+	const int32_t result = decoder->OnVideoSequence(format);
+
+	if (result <= kSequenceFailed)
+	{
+		// 재설정 과정에서 이미 기록한 오류 상태는 유지된다.
+		decoder->EnterFaultedState(NvDecErrorCode::DecodeFailed);
+		return kSequenceFailed;
+	}
+
+	return result;
 }
 
 int32_t CUDAAPI D3D11NvDecoder_Impl::PictureDecodeCallback(void* userData, CUVIDPICPARAMS* pictureParams)
 {
-	return reinterpret_cast<D3D11NvDecoder_Impl*>(userData)->OnPictureDecode(pictureParams);
+	// 내부 음수 반환도 SDK에는 실패 값 0으로 전달한다.
+	auto* decoder = static_cast<D3D11NvDecoder_Impl*>(userData);
+
+	if (!decoder || decoder->IsFaulted())
+	{
+		return 0;
+	}
+
+	if (decoder->OnPictureDecode(pictureParams) <= 0)
+	{
+		decoder->EnterFaultedState(NvDecErrorCode::DecodeFailed);
+		return 0;
+	}
+
+	return 1;
 }
 
 int32_t CUDAAPI D3D11NvDecoder_Impl::PictureDisplayCallback(void* userData, CUVIDPARSERDISPINFO* displayInfo)
 {
-	return reinterpret_cast<D3D11NvDecoder_Impl*>(userData)->OnPictureDisplay(displayInfo);
+	// 출력 처리에서 사용한 지역 자원을 정리한 뒤 오류를 통지한다.
+	auto* decoder = static_cast<D3D11NvDecoder_Impl*>(userData);
+
+	if (!decoder || decoder->IsFaulted())
+	{
+		return 0;
+	}
+
+	if (decoder->OnPictureDisplay(displayInfo) <= 0)
+	{
+		decoder->EnterFaultedState(NvDecErrorCode::DisplayFailed);
+		return 0;
+	}
+
+	return 1;
 }
 
 int32_t D3D11NvDecoder_Impl::OnVideoSequence(CUVIDEOFORMAT* videoFormat)
@@ -973,7 +1009,47 @@ int32_t D3D11NvDecoder_Impl::OnVideoSequence(CUVIDEOFORMAT* videoFormat)
 
 	if (!videoFormat)
 	{
-		return 0;
+		return kSequenceFailed;
+	}
+
+	// 현재 변환 커널이 처리하는 입력 범위만 허용한다.
+	const bool supportedFormat =
+		videoFormat->codec == cudaVideoCodec_H264
+		&& videoFormat->chroma_format == cudaVideoChromaFormat_420
+		&& videoFormat->bit_depth_luma_minus8 == 0
+		&& videoFormat->bit_depth_chroma_minus8 == 0
+		&& videoFormat->progressive_sequence != 0;
+
+	if (!supportedFormat)
+	{
+		return kSequenceFailed;
+	}
+
+	// 표시 영역이 실제 영상 영역 안에 있는지 확인한다.
+	const auto& display = videoFormat->display_area;
+
+	if (videoFormat->coded_width == 0
+		|| videoFormat->coded_height == 0
+		|| display.left < 0
+		|| display.top < 0
+		|| display.right <= display.left
+		|| display.bottom <= display.top
+		|| static_cast<unsigned int>(display.right) > videoFormat->coded_width
+		|| static_cast<unsigned int>(display.bottom) > videoFormat->coded_height)
+	{
+		return kSequenceFailed;
+	}
+
+	// 현재 NV12 처리 범위는 짝수 크기와 짝수 크롭 시작 좌표로 제한한다.
+	const auto displayWidth = display.right - display.left;
+	const auto displayHeight = display.bottom - display.top;
+
+	if ((display.left % 2) != 0
+		|| (display.top % 2) != 0
+		|| (displayWidth % 2) != 0
+		|| (displayHeight % 2) != 0)
+	{
+		return kSequenceFailed;
 	}
 
 	const int32_t decodeSurfaceCount = videoFormat->min_num_decode_surfaces;
@@ -1011,41 +1087,28 @@ int32_t D3D11NvDecoder_Impl::OnVideoSequence(CUVIDEOFORMAT* videoFormat)
 		return 0;
 	}
 
-	if (m_videoFormatDesc.isInitialized && m_decoderHandle)
-	{
-		// 이전에 Decoder 가 생성 된 경우라면 이곳을 타게 될 것이다.
-		if (m_videoFormatDesc.lumaWidth && m_videoFormatDesc.lumaHeight && m_videoFormatDesc.chromaHeight)
-		{
-			// 필요에 따라 해상도가 변경되거나 Display Area 변경된 경우 Decoder 파라메터를 Reconfigure 한다.
-			//
-			// ReconfigureForVideoFormat 는 파서에 돌려줄 값을 그대로 반환한다.
-			// 예전에는 반환 타입이 bool 이라 decode surface 수가 1 로 뭉개졌고,
-			// 그 아래 return decodeSurfaceCount 는 도달할 수 없는 코드였다.
-			const int32_t reconfigureResult = ReconfigureForVideoFormat(videoFormat);
-			if (reconfigureResult == static_cast<int32_t>(SequenceResult::Failed))
-			{
-				EnterFaultedState(NvDecErrorCode::ReconfigureFailed);
-			}
-
-			return reconfigureResult;
-		}
-	}
+	if (m_decoderHandle)
+    {
+        // 기존 세션의 스트림 변경을 처리한다.
+        const int32_t result = ReconfigureForVideoFormat(videoFormat);
+        if (result <= kSequenceFailed)
+        {
+            EnterFaultedState(NvDecErrorCode::ReconfigureFailed);
+            return kSequenceFailed;
+        }
+        return result;
+    }
 
 	// 여기 아래서부터는 초기 1회에 대해서 Decoder 를 생성하는 부분이다.
 
 	// NVDEC 출력 포맷 설정
+	// 지원 범위를 검사했으므로 디코더 출력은 8비트 NV12로 고정한다.
 	VideoFormatDesc videoFormatDesc = {};
-	videoFormatDesc.isInitialized = true;
-	videoFormatDesc.codec = videoFormat->codec;
-	videoFormatDesc.chromaFormat = videoFormat->chroma_format;
-	videoFormatDesc.bitDepthMinus8 = videoFormat->bit_depth_luma_minus8;
+	videoFormatDesc.codec = cudaVideoCodec_H264;
+	videoFormatDesc.chromaFormat = cudaVideoChromaFormat_420;
+	videoFormatDesc.bitDepthMinus8 = 0;
+	videoFormatDesc.outputFormat = cudaVideoSurfaceFormat_NV12;
 
-	if (videoFormat->chroma_format == cudaVideoChromaFormat_420 || videoFormat->chroma_format == cudaVideoChromaFormat_Monochrome)
-		videoFormatDesc.outputFormat = videoFormat->bit_depth_luma_minus8 ? cudaVideoSurfaceFormat_P016 : cudaVideoSurfaceFormat_NV12;
-	else if (videoFormat->chroma_format == cudaVideoChromaFormat_444)
-		videoFormatDesc.outputFormat = videoFormat->bit_depth_luma_minus8 ? cudaVideoSurfaceFormat_YUV444_16Bit : cudaVideoSurfaceFormat_YUV444;
-	else if (videoFormat->chroma_format == cudaVideoChromaFormat_422)
-		videoFormatDesc.outputFormat = videoFormat->bit_depth_luma_minus8 ? cudaVideoSurfaceFormat_P216 : cudaVideoSurfaceFormat_NV16;
 
 	videoFormatDesc.codedWidth = videoFormat->coded_width;
 	videoFormatDesc.codedHeight = videoFormat->coded_height;
@@ -1053,8 +1116,7 @@ int32_t D3D11NvDecoder_Impl::OnVideoSequence(CUVIDEOFORMAT* videoFormat)
 	videoFormatDesc.maxCodedHeight = videoFormat->coded_height;
 	videoFormatDesc.lumaWidth = videoFormat->display_area.right - videoFormat->display_area.left;
 	videoFormatDesc.lumaHeight = videoFormat->display_area.bottom - videoFormat->display_area.top;
-	videoFormatDesc.chromaHeight = static_cast<uint32_t>(ceil(videoFormatDesc.lumaHeight * GetChromaHeightFactor(videoFormatDesc.outputFormat)));
-	videoFormatDesc.interlaceMode = videoFormat->progressive_sequence ? cudaVideoDeinterlaceMode_Weave : cudaVideoDeinterlaceMode_Adaptive;
+	videoFormatDesc.interlaceMode = cudaVideoDeinterlaceMode_Weave;
 	videoFormatDesc.decodeSurfaceCount = static_cast<uint32_t>(decodeSurfaceCount);
 
 	m_videoFormatDesc = videoFormatDesc;
@@ -1199,7 +1261,7 @@ int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo)
 	{
 		NVDEC_API_CALL(cuvidUnmapVideoFrame(m_decoderHandle, srcFrame));
 		NVDEC_API_CALL(cuvidCtxUnlock(m_videoContextLock, 0));
-		RecordLostFrame(NvDecErrorCode::OutputPoolExhausted);
+		InvokeErrorCallback(NvDecErrorCode::OutputPoolExhausted);
 		return 1;
 	}
 
@@ -1210,7 +1272,7 @@ int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo)
 		{
 			if (acquired == WAIT_TIMEOUT)
 			{
-				RecordLostFrame(NvDecErrorCode::OutputPoolExhausted);
+				InvokeErrorCallback(NvDecErrorCode::OutputPoolExhausted);
 			}
 			else result = -1;
 			goto cleanup;
@@ -1301,7 +1363,6 @@ cleanup:
 	{
 		m_outputFrames[slot].timestamp = displayInfo->timestamp;
 		::InterlockedIncrement(&m_inputSequence);
-		ResetLostFrameStreak();
 	}
 	return result;
 }
@@ -1427,25 +1488,6 @@ void D3D11NvDecoder_Impl::InvokeErrorCallback(NvDecErrorCode errorCode)
 		m_errorCallback(errorCode, m_errorCallbackUserData);
 	}
 	::ReleaseSRWLockShared(&m_callbackLock);
-}
-
-void D3D11NvDecoder_Impl::RecordLostFrame(NvDecErrorCode errorCode)
-{
-	// 프레임 하나를 잃었다. 연속으로 쌓이면 세션이 살아있다고 볼 수 없다.
-	InvokeErrorCallback(errorCode);
-
-	const LONG consecutive = ::InterlockedIncrement(&m_consecutiveLostFrames);
-	if (static_cast<uint32_t>(consecutive) >= m_userConfig.maxConsecutiveLostFrames)
-	{
-		printf_s("[NVDEC ERROR] %ld consecutive frames lost. Giving up the session.\n",
-			consecutive);
-		EnterFaultedState(NvDecErrorCode::DecoderFaulted);
-	}
-}
-
-void D3D11NvDecoder_Impl::ResetLostFrameStreak()
-{
-	::InterlockedExchange(&m_consecutiveLostFrames, 0);
 }
 
 // =============================================================================

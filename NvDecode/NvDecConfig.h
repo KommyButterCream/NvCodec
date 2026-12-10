@@ -1,15 +1,14 @@
 ﻿#pragma once
 
-#include <stdint.h>
-#include <stddef.h>
-#include <cstdint> // for std::int32_t, std::uint32_t
+#include <cstddef> // for std::size_t
+#include <cstdint> // for std::int32_t, std::uint8_t, std::uint32_t, std::uint64_t
 
 // H.264 / 8비트 / YUV 4:2:0 / 프로그레시브 입력을 지원한다.
 // 색상 변환은 현재 인코더에 맞춘 BT.709 전체 범위 NV12를 전제로 한다.
 
 // 출력 부족·지연은 프레임을 건너뛰고 계속 처리한다.
 // 파싱·디코딩·출력 처리·재설정 실패는 세션을 오류 상태로 전환한다.
-enum class NvDecErrorCode : uint32_t
+enum class NvDecErrorCode : std::uint32_t
 {
 	None = 0,
 	OutputPoolExhausted, // 출력 슬롯 또는 공유 텍스처 접근권을 확보하지 못함
@@ -43,12 +42,12 @@ struct NvDecErrorInfo
 // 그래서 디코더에는 반납 콜백이 없다.
 struct NvDecPacket
 {
-	const uint8_t* data = nullptr;
-	size_t size = 0;
+	const std::uint8_t* data = nullptr;
+	std::size_t size = 0;
 
 	// NVDEC 를 그대로 통과해 Frame::timestamp 로 돌아온다.
 	// 앱이 디코딩 결과를 원본 프레임과 짝짓는 유일한 수단이다.
-	uint64_t timestamp = 0;
+	std::uint64_t timestamp = 0;
 };
 
 // 디코더 설정.
@@ -58,11 +57,11 @@ struct NvDecPacket
 struct NvDecConfig
 {
 	// 처리 중인 패킷을 포함한 최대 보관 개수다. 1 이상이며 2의 거듭제곱일 필요는 없다.
-	uint32_t inputQueueDepth = 8;
+	std::uint32_t inputQueueDepth = 8;
 
-	// 패킷 하나의 최대 바이트 수다. 1 이상이며 uint32_t 범위 이내여야 한다.
+	// 패킷 하나의 최대 바이트 수다. 1 이상이며 std::uint32_t 범위 이내여야 한다.
 	// 큐가 패킷을 자기 버퍼로 복사하므로 가장 큰 패킷이 들어갈 수 있어야 한다.
-	size_t maxPacketSize = 512 * 1024;
+	std::size_t maxPacketSize = 512 * 1024;
 
 	// 출력 슬롯 수. 2 의 n 승이며 최소 2.
 	//
@@ -70,21 +69,21 @@ struct NvDecConfig
 	// 슬롯은 FIFO 로 재사용되므로, 앱이 프레임 하나를 오래 붙잡으면
 	// 그 슬롯 차례가 돌아왔을 때 새 프레임이 버려진다.
 	// 일반적인 렌더러는 한 번에 한 장만 들고 있으므로 8 이면 충분하다.
-	uint32_t outputSlotCount = 8;
+	std::uint32_t outputSlotCount = 8;
 
 	// 출력 텍스처를 공유 텍스처로 만든다. 다른 D3D11 디바이스에서 열어 쓸 때.
 	bool sharedOutputTextureMode = false;
 
-	// Legacy shared handle + KeyedMutex. Requires sharedOutputTextureMode.
-	// NT handles are not compatible with the current CUDA graphics registration.
+	// sharedOutputTextureMode가 필요하다.
+	// 현재 CUDA 등록 경로에 맞춰 legacy 공유 핸들과 keyed mutex를 사용한다.
 	bool sharedOutputKeyedMutex = false;
 
 	// 앱이 프레임을 못 따라갈 때 몇 장까지 밀리도록 둘지.
 	// 이보다 밀리면 최신 프레임으로 건너뛴다(라이브 영상은 최신이 중요하다).
 	// 0이면 이 지연 기준에 따른 건너뛰기를 사용하지 않는다.
-	uint32_t maxOutputLagFrames = 3;
+	std::uint32_t maxOutputLagFrames = 3;
 
 	// NVDEC 파서가 관리할 디코드 서페이스 상한.
-	uint32_t maxDecodeSurfaces = 20;
+	std::uint32_t maxDecodeSurfaces = 20;
 
 };

@@ -2,38 +2,30 @@
 
 #include "../../Core/Concurrency/ThreadBase.h"
 
-#include "D3D11NvDecoder.h"
-
 class D3D11NvDecoder_Impl;
 class DecodePacketQueue;
 
-// 큐에서 패킷을 꺼내 디코더에 먹이고, 나온 프레임을 콜백으로 넘기는 워커.
-//
-// DLL 내부 전용이다. 예전에는 공개 클래스라 pimpl 로 나뉘어 있었지만,
-// 지금은 D3D11NvDecoder 가 소유하고 StartDecodeThread 로 시작한다.
-//
-// AcquireFrame 으로 받은 프레임은 콜백이 반환하는 즉시 ReleaseFrame 으로
-// 반납한다. 콜백 밖에서 사용하려면 콜백 안에서 RetainFrame을 호출하고,
-// 사용이 끝나면 유지한 참조마다 ReleaseFrame으로 반납한다.
+// 패킷을 파싱하고 출력 프레임을 콜백에 전달하는 내부 워커다.
+// 콜백 밖에서도 사용할 프레임은 콜백 안에서 참조를 추가한다.
 class DecodeThread final : public Core::Concurrency::ThreadBase
 {
 public:
-
 	DecodeThread();
-	~DecodeThread();
+	~DecodeThread() override;
 
 	DecodeThread(const DecodeThread&) = delete;
 	DecodeThread& operator=(const DecodeThread&) = delete;
+	DecodeThread(DecodeThread&&) = delete;
+	DecodeThread& operator=(DecodeThread&&) = delete;
 
-	bool Initialize(DecodePacketQueue* queue, D3D11NvDecoder_Impl* decoder);
+	[[nodiscard]] bool Initialize(DecodePacketQueue* queue, D3D11NvDecoder_Impl* decoder);
 	void Shutdown();
-
 
 private:
 	void Run() override;
 
 private:
+	// Impl이 소유하며 워커 합류가 끝날 때까지 유효해야 한다.
 	DecodePacketQueue* m_inputQueue = nullptr;
 	D3D11NvDecoder_Impl* m_decoder = nullptr;
-
 };

@@ -4,22 +4,25 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <Windows.h>
-#include <d3d11_1.h>
+#include <d3d11.h>
 
-#include <cstdint>
+#include <cstdint> // for std::uint8_t, std::uint32_t, std::uint64_t
+#include <memory> // for std::unique_ptr
 
 #include "NvDecConfig.h"
 
+#ifndef D3D11_NVIDIA_DECODER_API
 #ifdef BUILD_D3D11_NVIDIA_CODEC_DLL
 #define D3D11_NVIDIA_DECODER_API __declspec(dllexport)
 #else
 #define D3D11_NVIDIA_DECODER_API __declspec(dllimport)
 #endif
+#endif
 
 class ID3D11ImmediateContextGate;
 class D3D11NvDecoder_Impl;
 
-class D3D11_NVIDIA_DECODER_API D3D11NvDecoder
+class D3D11NvDecoder
 {
 public:
 	// 디코딩이 끝난 프레임 한 장.
@@ -33,14 +36,14 @@ public:
 	{
 		ID3D11Texture2D* texture = nullptr;
 		HANDLE sharedHandle = nullptr;
-		uint64_t timestamp = 0;
+		std::uint64_t timestamp = 0;
 
 		// 출력 풀의 슬롯 번호. 풀 등록 소비자에는 poolGeneration과 함께 전달한다.
 		// Frame 포인터 자체는 ReleaseFrame에 그대로 반환해야 한다.
-		uint32_t slot = 0;
+		std::uint32_t slot = 0;
 
 		// 출력 풀 재생성 시 변경된다. 프레임별 고유 ID는 아니다.
-		uint64_t poolGeneration = 0;
+		std::uint64_t poolGeneration = 0;
 	};
 
 	// 빌린 legacy 핸들이므로 CloseHandle하면 안 된다.
@@ -48,11 +51,10 @@ public:
 	// 공유 리소스를 여는 동안 참조를 유지하고, 세대 변경 시 등록한 풀을 교체한다.
 	struct SharedOutputPool
 	{
-		uint32_t count = 0;
-		uint64_t generation = 0;
+		std::uint32_t count = 0;
+		std::uint64_t generation = 0;
 		HANDLE handles[32] = {};
 	};
-	bool GetSharedOutputPool(SharedOutputPool& pool) const;
 
 	using ErrorCallback = void (*)(NvDecErrorCode errorCode, void* userData);
 
@@ -65,11 +67,14 @@ public:
 	// =====================================================================
 	// 생성 / 소멸
 	// =====================================================================
-	D3D11NvDecoder();
-	~D3D11NvDecoder();
+	// Impl 생성에 필요한 메모리 할당이 실패하면 예외가 전달된다.
+	D3D11_NVIDIA_DECODER_API D3D11NvDecoder();
+	D3D11_NVIDIA_DECODER_API ~D3D11NvDecoder();
 
 	D3D11NvDecoder(const D3D11NvDecoder&) = delete;
 	D3D11NvDecoder& operator=(const D3D11NvDecoder&) = delete;
+	D3D11NvDecoder(D3D11NvDecoder&&) = delete;
+	D3D11NvDecoder& operator=(D3D11NvDecoder&&) = delete;
 
 	// =====================================================================
 	// 초기화 / 종료
@@ -83,20 +88,20 @@ public:
 	//
 	// 주의: 게이트를 획득한 상태로 이 클래스의 어떤 함수도 호출하지 말 것.
 	// 게이트는 재귀 획득이 불가능해 데드락이 발생한다.
-	bool Initialize(
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool Initialize(
 		ID3D11Device* device,
 		const NvDecConfig& config,
 		ID3D11ImmediateContextGate* contextGate);
 
 	// 기본 설정으로 초기화하는 짧은 형태.
-	bool Initialize(
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool Initialize(
 		ID3D11Device* device,
 		ID3D11ImmediateContextGate* contextGate,
 		bool sharedOutputTextureMode = false);
 
 	// 호스트 입력을 중단하고, 같은 스레드가 보유한 프레임은 먼저 반납한다.
 	// 다른 소비자는 Stop/Destroy의 완료를 기다리기 전에 보유 프레임을 반납해야 한다.
-	void Destroy();
+	D3D11_NVIDIA_DECODER_API void Destroy();
 
 	// =====================================================================
 	// 디코드 스레드 제어
@@ -104,15 +109,15 @@ public:
 
 	// 큐에서 패킷을 꺼내 이 디코더에 먹이는 워커를 시작한다.
 	// 결과는 SetFrameCallback 으로 등록한 콜백에 도착한다.
-	// Destroy 가 자동으로 멈추므로 종료 순서를 신경 쓸 필요가 없다.
-	bool StartDecodeThread();
-	void StopDecodeThread();
+	// 종료 시에는 호스트 입력을 중단하고 보유 프레임을 반납해야 한다.
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool StartDecodeThread();
+	D3D11_NVIDIA_DECODER_API void StopDecodeThread();
 
 	// 압축 패킷을 FIFO에 복사한다. 성공하면 원본 데이터는 즉시 재사용할 수 있다.
 	// 포화·종료·잘못된 입력이면 기존 패킷을 유지하고 false를 반환한다.
 	// 실패한 패킷은 순서대로 재시도하거나 세션을 중단한다.
 	// 크기 0인 입력은 허용하지 않으며 EOS 전달 용도로 사용하지 않는다.
-	bool EnqueuePacket(const NvDecPacket& packet);
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool EnqueuePacket(const NvDecPacket& packet);
 
 	// =====================================================================
 	// 콜백 등록
@@ -120,13 +125,13 @@ public:
 	// 초기화 후 StartDecodeThread 또는 첫 Parse 전에 등록한다. 세션 중 변경은 무시한다.
 	// 콜백에서 예외 전파·Stop·Destroy·파서 재진입을 하지 않는다.
 	// userData는 처리 종료까지 유지하며, 수명 제어와 콜백 등록은 호스트가 직렬화한다.
-	void SetFrameCallback(FrameCallback callback, void* userData);
+	D3D11_NVIDIA_DECODER_API void SetFrameCallback(FrameCallback callback, void* userData);
 
 	// 프레임을 유실하거나 파이프라인이 정지했을 때 통지받는다.
 	// 위 등록 규약을 따른다. 처리 호출 스레드에서 실행되므로 블로킹 작업을 피한다.
 	// 오류 콜백에서는 상세 오류 조회 또는 알림 전달만 수행한다.
 	// Parse/AcquireFrame/GetSharedOutputPool/Stop/Destroy로 재진입하지 않는다.
-	void SetErrorCallback(ErrorCallback callback, void* userData);
+	D3D11_NVIDIA_DECODER_API void SetErrorCallback(ErrorCallback callback, void* userData);
 
 	// =====================================================================
 	// 비트스트림 투입
@@ -134,11 +139,10 @@ public:
 
 	// timestamp 는 NVDEC 를 그대로 통과해 Frame::timestamp 로 돌아온다.
 	// 앱이 디코딩 결과를 원본 프레임과 짝짓는 유일한 수단이다.
-	// (예전에는 CUVID_PKT_TIMESTAMP 플래그만 세우고 값을 넣지 않아 항상 0 이었다.)
 	// 직접 Parse와 내장 워커 방식은 혼용하지 않는다.
 	// 같은 스레드가 보유한 프레임은 다음 Parse 전에 반납한다.
 	// 재설정이 반납을 기다릴 수 있으므로 장기 보유 시 다른 스레드에서 반납해야 한다.
-	bool Parse(const uint8_t* data, uint32_t size, uint64_t timestamp = 0,
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool Parse(const std::uint8_t* data, std::uint32_t size, std::uint64_t timestamp = 0,
 		bool endOfPicture = true, bool endOfStream = false, bool discontinuity = false);
 
 	// =====================================================================
@@ -147,20 +151,23 @@ public:
 
 	// 준비된 프레임을 하나 꺼낸다. 없으면 nullptr.
 	// 반환된 프레임은 반드시 ReleaseFrame 으로 돌려줘야 한다.
-	Frame* AcquireFrame();
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API Frame* AcquireFrame();
 
 	// AcquireFrame 으로 받은 프레임을 반납한다. 슬롯이 다시 쓰인다.
-	void ReleaseFrame(Frame* frame);
+	D3D11_NVIDIA_DECODER_API void ReleaseFrame(Frame* frame);
 	// 이미 보유한 원본 프레임의 참조만 추가한다. 성공한 횟수만큼 반납한다.
 	// 마지막 반납 이후의 포인터는 재사용하지 않는다. 풀 세대로 이 오용을 판별할 수는 없다.
-	bool RetainFrame(const Frame& frame);
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool RetainFrame(const Frame& frame);
+
+	// 유효한 프레임 참조를 보유한 상태에서 공유 풀을 조회한다.
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool GetSharedOutputPool(SharedOutputPool& pool) const;
 
 	// true 면 이후 디코딩이 진행되지 않는다. 복구하려면 Destroy 후 재초기화.
-	bool IsFaulted() const;
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool IsFaulted() const noexcept;
 	// 마지막으로 초기화한 오류 기록 중 최초 실패를 조회한다.
-	NvDecErrorCode GetLastError() const;
-	NvDecErrorInfo GetLastErrorInfo() const;
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API NvDecErrorCode GetLastError() const;
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API NvDecErrorInfo GetLastErrorInfo() const;
 
 private:
-	D3D11NvDecoder_Impl* m_impl = nullptr;
+	std::unique_ptr<D3D11NvDecoder_Impl> m_impl;
 };

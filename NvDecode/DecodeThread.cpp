@@ -4,6 +4,7 @@
 #include "D3D11NvDecoder_Impl.h"
 #include "DecodePacketQueue.h"
 
+#include <cstdint> // for std::uint32_t
 
 DecodeThread::DecodeThread()
 	: Core::Concurrency::ThreadBase(L"DecodeThread")
@@ -54,42 +55,33 @@ void DecodeThread::Shutdown()
 
 void DecodeThread::Run()
 {
+	// 입력 획득 → 파싱 → 출력 전달 → 입력 반납 순서로 처리한다.
 	while (!IsStopRequested() && !m_decoder->IsFaulted())
 	{
-		// 큐에서 패킷 하나 획득
-		DecodePacketQueue::DecodePacketItem* packetItem = m_inputQueue->AcquireReadPacket();
-		if (!packetItem)
+		const auto* packet = m_inputQueue->AcquireReadPacket();
+		if (!packet)
 		{
-			// 큐가 닫혔으면 정상 종료다.
-			// 그렇지 않다면 HELD 패킷이 남아있다는 뜻이고, 이는 프로그래밍 오류다.
 			if (m_inputQueue->IsRunning())
 			{
 				m_decoder->EnterFaultedState(NvDecErrorCode::DecoderFaulted, E_UNEXPECTED, "DecodeThread: held packet");
 			}
 			break;
 		}
-
-		if (packetItem->size > 0)
+		// 큐가 크기 0 입력과 uint32_t 범위를 넘는 패킷을 차단한다.
+		const bool parsed = m_decoder->Parse(packet->data,
+			static_cast<std::uint32_t>(packet->size), packet->timestamp, true, false, false);
+		if (parsed)
 		{
-			// 디코딩 요청
-			if (m_decoder->Parse(packetItem->data, static_cast<uint32_t>(packetItem->size),
-				packetItem->timestamp, true, false, false))
+			while (auto* frame = m_decoder->AcquireFrame())
 			{
-				// 디코딩 결과 프레임을 꺼내 콜백에 넘긴다.
-				//
-				// AcquireFrame 으로 받은 프레임은 반드시 ReleaseFrame 으로 돌려줘야
-				// 그 슬롯이 재사용된다. 콜백이 반환하면 다 쓴 것으로 보고 반납한다.
-				// 콜백 밖에서 사용하려면 RetainFrame으로 참조를 유지하고
-				// 사용 후 ReleaseFrame으로 반납한다.
-				while (D3D11NvDecoder::Frame* frame = m_decoder->AcquireFrame())
-				{
-					m_decoder->InvokeFrameCallback(*frame);
-					m_decoder->ReleaseFrame(frame);
-				}
+				m_decoder->InvokeFrameCallback(*frame);
+				m_decoder->ReleaseFrame(frame);
 			}
 		}
-
-		// 꺼낸 패킷 슬롯 반납
 		m_inputQueue->ReleaseReadPacket();
+		if (!parsed)
+		{
+			break;
+		}
 	}
 }

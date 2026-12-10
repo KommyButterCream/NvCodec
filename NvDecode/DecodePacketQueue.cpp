@@ -1,7 +1,8 @@
 ﻿#include "pch.h"
 #include "DecodePacketQueue.h"
 
-#include <cstdint> // for std::uint32_t
+#include <cstddef> // for std::size_t
+#include <cstdint> // for std::uint8_t, std::uint32_t
 #include <cstring> // for std::memcpy
 #include <limits>  // for std::numeric_limits
 #include <memory>  // for std::make_unique

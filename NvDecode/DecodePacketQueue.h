@@ -18,7 +18,7 @@
 
 // 패킷을 복사해서 보관하는 고정 용량 FIFO다.
 // 생산자는 여러 개일 수 있지만 소비자는 하나만 사용한다.
-class D3D11_NVIDIA_DECODER_API DecodePacketQueue
+class DecodePacketQueue
 {
 public:
 	using InputPacket = NvDecPacket;
@@ -32,7 +32,7 @@ public:
 
 public:
 	DecodePacketQueue() = default;
-	~DecodePacketQueue();
+	D3D11_NVIDIA_DECODER_API ~DecodePacketQueue();
 
 	DecodePacketQueue(const DecodePacketQueue&) = delete;
 	DecodePacketQueue& operator=(const DecodePacketQueue&) = delete;
@@ -42,25 +42,25 @@ public:
 public:
 	// 초기화·재초기화·소멸은 큐에 접근하는 모든 스레드가 멈춘 상태에서 수행한다.
 	// 재초기화 전에는 Shutdown과 획득한 패킷의 반납을 완료해야 한다.
-	bool Initialize(std::size_t packetCount, std::size_t bufferSize);
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool Initialize(std::size_t packetCount, std::size_t bufferSize);
 
 	// 성공하면 원본 데이터는 즉시 재사용할 수 있다.
 	// 포화·종료·잘못된 입력이면 기존 데이터를 변경하지 않고 false를 반환한다.
-	bool EnqueuePacket(const InputPacket& packet);
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool EnqueuePacket(const InputPacket& packet);
 
 	// 패킷이 들어오거나 큐가 닫힐 때까지 기다린다.
 	// 반환 포인터는 ReleaseReadPacket 전까지만 유효하다.
-	DecodePacketItem* AcquireReadPacket();
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API DecodePacketItem* AcquireReadPacket();
 
 	// 현재 소비자가 처리 중인 패킷을 반납한다.
-	void ReleaseReadPacket();
+	D3D11_NVIDIA_DECODER_API void ReleaseReadPacket();
 
 	// 새로운 입력·획득을 중단하고 대기 중인 소비자를 깨운다.
 	// 이미 획득한 패킷의 메모리는 반납 전까지 유지한다.
-	void Shutdown();
+	D3D11_NVIDIA_DECODER_API void Shutdown();
 
 	// nullptr 획득이 종료 때문인지 잘못된 중복 획득 때문인지 구분한다.
-	bool IsRunning() const;
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool IsRunning() const;
 
 private:
 	std::size_t m_packetCount = 0;

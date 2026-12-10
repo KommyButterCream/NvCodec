@@ -13,7 +13,7 @@
 
 #include <atomic> // for std::atomic_bool
 #include <condition_variable> // for std::condition_variable
-#include <cstdint> // for std::uint32_t, std::uint64_t
+#include <cstdint> // for std::int32_t, std::uint8_t, std::uint32_t, std::uint64_t
 #include <array> // for std::array
 #include <cstddef> // for std::size_t
 #include <memory> // for std::unique_ptr
@@ -34,23 +34,13 @@ class D3D11NvDecoder_Impl
 public:
 	struct VideoFormatDesc
 	{
-		cudaVideoCodec codec = cudaVideoCodec::cudaVideoCodec_H264;
-		cudaVideoChromaFormat chromaFormat = cudaVideoChromaFormat::cudaVideoChromaFormat_420;
-		cudaVideoSurfaceFormat outputFormat = cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12;
-		cudaVideoDeinterlaceMode interlaceMode = cudaVideoDeinterlaceMode::cudaVideoDeinterlaceMode_Weave;
-
-		uint8_t bitDepthMinus8 = 0;
-
-
-		uint32_t codedWidth = 0;
-		uint32_t codedHeight = 0;
-
-		uint32_t maxCodedWidth = 0;
-		uint32_t maxCodedHeight = 0;
-
-		uint32_t lumaWidth = 0;
-		uint32_t lumaHeight = 0;
-		uint32_t decodeSurfaceCount = 0;
+		std::uint32_t codedWidth = 0;
+		std::uint32_t codedHeight = 0;
+		std::uint32_t maxCodedWidth = 0;
+		std::uint32_t maxCodedHeight = 0;
+		std::uint32_t outputWidth = 0;
+		std::uint32_t outputHeight = 0;
+		std::uint32_t decodeSurfaceCount = 0;
 	};
 
 	using ErrorCallback = D3D11NvDecoder::ErrorCallback;
@@ -92,7 +82,7 @@ public:
 	// =====================================================================
 	// 비트스트림 투입
 	// =====================================================================
-	bool Parse(const uint8_t* data, uint32_t size, uint64_t timestamp,
+	bool Parse(const std::uint8_t* data, std::uint32_t size, std::uint64_t timestamp,
 		bool endOfPicture, bool endOfStream, bool discontinuity);
 
 	// =====================================================================
@@ -104,39 +94,37 @@ public:
 	bool RetainFrame(const Frame& frame);
 	bool GetSharedOutputPool(D3D11NvDecoder::SharedOutputPool& pool) const;
 
-
-	bool IsFaulted() const;
+	bool IsFaulted() const noexcept;
 	NvDecErrorCode GetLastError() const;
 	NvDecErrorInfo GetLastErrorInfo() const;
 
 private:
 	// --- 파서 콜백 (NVDEC) ---
-	static int32_t CUDAAPI VideoSequenceCallback(void* userData, CUVIDEOFORMAT* format);
-	static int32_t CUDAAPI PictureDecodeCallback(void* userData, CUVIDPICPARAMS* pictureParams);
-	static int32_t CUDAAPI PictureDisplayCallback(void* userData, CUVIDPARSERDISPINFO* displayInfo);
+	static std::int32_t CUDAAPI VideoSequenceCallback(void* userData, CUVIDEOFORMAT* format);
+	static std::int32_t CUDAAPI PictureDecodeCallback(void* userData, CUVIDPICPARAMS* pictureParams);
+	static std::int32_t CUDAAPI PictureDisplayCallback(void* userData, CUVIDPARSERDISPINFO* displayInfo);
 
-	int32_t OnVideoSequence(CUVIDEOFORMAT* format);
-	int32_t OnPictureDecode(CUVIDPICPARAMS* pictureParams);
-	int32_t OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo);
+	std::int32_t OnVideoSequence(CUVIDEOFORMAT* format);
+	std::int32_t OnPictureDecode(CUVIDPICPARAMS* pictureParams);
 	bool CopyDecodedFrameToOutput(std::uint32_t slot, CUdeviceptr decodedFrame, std::size_t sourcePitch);
+	std::int32_t OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo);
 
 	// --- 초기화 / 리소스 생성 ---
 	bool CreateCudaResources();
 
 	bool CreateOutputSlots();
+	void WaitForFrameReturns();
 	bool DestroyOutputSlots();
 
 	bool CreateBGRAStagingBuffers();
 	bool DestroyBGRAStagingBuffers();
 
-	bool CreateInputQueue(std::size_t depth, std::size_t bufferSize);
-
-	void WaitForFrameReturns();
 	bool WaitForGpuWork();
+	bool CreateInputQueue(std::size_t depth, std::size_t bufferSize);
 
 	// 파서 규약에 따라 실패는 0, 기존 서페이스 수 유지는 1,
 	// 새 서페이스 수를 지정할 때는 2 이상의 값을 반환한다.
-	int32_t ReconfigureForVideoFormat(CUVIDEOFORMAT* videoFormat);
+	std::int32_t ReconfigureForVideoFormat(CUVIDEOFORMAT* videoFormat);
 
 	// --- 오류 / 콜백 통지 ---
 	// CUDA context의 push/pop을 이 Impl의 오류 기록에 연결한다.
@@ -172,15 +160,15 @@ private:
 	void InvokeFrameCallback(const Frame& frame);
 	void InvokeErrorCallback(NvDecErrorCode errorCode);
 	// --- 조회 ---
-	bool IsSlotReferenced(uint32_t slot) const;
+	bool IsSlotReferenced(std::uint32_t slot) const;
 
 private:
 	friend class DecodeThread;
 
 	// 출력 슬롯. 하나의 슬롯 번호가 아래를 전부 색인한다.
 	// 엔코더의 슬롯 링과 같은 구조다.
-	static constexpr uint32_t kMaxOutputSlotCount = 32;
-	static constexpr uint32_t kMinOutputSlotCount = 2;
+	static constexpr std::uint32_t kMaxOutputSlotCount = 32;
+	static constexpr std::uint32_t kMinOutputSlotCount = 2;
 
 	struct DecodeOutputSlot
 	{
@@ -197,7 +185,7 @@ private:
 	// =====================================================================
 	// 초기화 시점에 정해지고 이후 바뀌지 않는 것들
 	// =====================================================================
-	Microsoft::WRL::ComPtr<ID3D11Device> m_D3D11Device;
+	Microsoft::WRL::ComPtr<ID3D11Device> m_device;
 	ID3D11ImmediateContextGate* m_contextGate = nullptr;
 
 	CUdevice m_cudaDevice = 0;
@@ -209,17 +197,17 @@ private:
 	CUvideoparser m_parserHandle = nullptr;
 
 	// 앱이 준 설정 원본.
-	NvDecConfig m_userConfig = {};
+	NvDecConfig m_config = {};
 
 	// =====================================================================
 	// 출력 슬롯 리소스
 	// =====================================================================
-	uint32_t m_outputSlotCount = 0;
-	uint64_t m_outputPoolGeneration = 0;
+	std::uint32_t m_outputSlotCount = 0;
+	std::uint64_t m_outputPoolGeneration = 0;
 	std::array<DecodeOutputSlot, kMaxOutputSlotCount> m_outputSlots = {};
 
-	uint32_t m_outputTextureWidth = 0;
-	uint32_t m_outputTextureHeight = 0;
+	std::uint32_t m_outputTextureWidth = 0;
+	std::uint32_t m_outputTextureHeight = 0;
 
 	// NVDEC 가 준 원본 포맷과, 그것을 이 클래스가 쓰기 좋게 풀어 둔 사본.
 	// 스트림 포맷이 바뀌었는지는 원본끼리 비교해서 판단한다.
@@ -244,8 +232,8 @@ private:
 
 	// 출력 생성·획득·풀 조회를 직렬화한다. 반납 경로에서는 획득하지 않는다.
 	mutable std::mutex m_processingMutex;
-	std::uint64_t m_inputSequence = 0;
-	std::uint64_t m_outputSequence = 0;
+	std::uint64_t m_writeSequence = 0;
+	std::uint64_t m_readSequence = 0;
 
 	mutable std::mutex m_frameMutex;
 	std::condition_variable m_framesReturned;

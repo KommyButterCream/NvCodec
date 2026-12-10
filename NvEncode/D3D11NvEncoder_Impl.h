@@ -33,9 +33,6 @@ class EncodeThread;
 
 class D3D11NvEncoder_Impl
 {
-	friend class EncodeCompletionThread;
-	friend class EncodeThread;
-
 public:
 	using EncodedPacketCallback = void (*)(const NvEncPacket& packet, void* userData);
 	using ErrorCallback = void (*)(NvEncErrorCode errorCode, void* userData);
@@ -49,6 +46,7 @@ public:
 	D3D11NvEncoder_Impl(D3D11NvEncoder_Impl&&) = delete;
 	D3D11NvEncoder_Impl& operator=(D3D11NvEncoder_Impl&&) = delete;
 
+public:
 	// 초기화 / 종료
 	bool Initialize(
 		ID3D11Device* device,
@@ -71,7 +69,7 @@ public:
 	void SetErrorCallback(ErrorCallback callback, void* userData);
 	void SetFrameReleaseCallback(NvEncFrameReleaseCallback callback, void* userData);
 
-	// 프레임 투입
+	// 키프레임 요청과 제출 슬롯 회수 대기
 	void RequestKeyFrame() noexcept;
 	bool WaitForPendingFrames(std::uint32_t timeoutMilliseconds) const;
 
@@ -83,6 +81,9 @@ public:
 	NvEncErrorInfo GetLastErrorInfo() const;
 
 private:
+	friend class EncodeCompletionThread;
+	friend class EncodeThread;
+
 	struct PendingFrame
 	{
 		std::uint64_t frameId = 0;
@@ -93,15 +94,15 @@ private:
 	// NVENC 핸들과 이벤트는 세션이 살아 있을 때 Impl 에서 명시적 해제
 	struct EncodeSlot
 	{
-		Microsoft::WRL::ComPtr<ID3D11Texture2D> bgraTexture;
-		Microsoft::WRL::ComPtr<ID3D11Texture2D> nv12Texture;
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> bgraTexture; // 공유 입력을 복사해 보관하는 인코더 전용 BGRA 텍스처
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> nv12Texture; // Video Processor 변환 결과이자 NVENC 인코딩 입력 텍스처
 
-		NV_ENC_REGISTERED_PTR registeredResource = nullptr;
-		NV_ENC_INPUT_PTR mappedInput = nullptr;
-		NV_ENC_OUTPUT_PTR bitstream = nullptr;
+		NV_ENC_REGISTERED_PTR registeredResource = nullptr; // NV12 텍스처를 NVENC에 등록한 핸들
+		NV_ENC_INPUT_PTR mappedInput = nullptr; // 등록 자원을 매핑해 얻는 제출용 핸들, 출력 회수 후 매핑 해제
+		NV_ENC_OUTPUT_PTR bitstream = nullptr; // 슬롯마다 재사용하는 NVENC 압축 출력 버퍼 핸들
 
-		HANDLE completionEvent = nullptr;
-		PendingFrame pending = {};
+		HANDLE completionEvent = nullptr; // 비동기 인코딩 완료를 알리는 이벤트, 동기 모드에서는 nullptr
+		PendingFrame pending = {}; // 현재 제출의 원본 프레임 ID와 출력 회수 전 점유 상태
 	};
 
 	// 공유 텍스처를 인코딩 디바이스에서 연 결과
@@ -114,7 +115,6 @@ private:
 private:
 	// 초기화와 자원 생성
 	bool ValidateInitializeArguments(ID3D11Device* device, const NvEncConfig& config);
-	// 호출자가 context gate를 보유한다. 내부에서 다시 획득하지 않는다.
 	bool CreateEncoderResources();
 	bool LoadNvEncApi();
 	bool OpenEncodeSession();
@@ -123,10 +123,8 @@ private:
 	void ApplyRateControlConfig(const NvEncConfig& config);
 	std::int32_t GetCapabilityValue(GUID guidCodec, NV_ENC_CAPS capsToQuery);
 	bool CreateBGRAToNV12Converter();
-	bool CreateEncodeTextureViews();
-	// 초기화 중 호출자가 context gate를 보유한다.
+	bool CreateEncodeTextureSlots();
 	bool CreateSlotResources(EncodeSlot& slot);
-	// 초기화 중 호출자가 context gate를 보유한다.
 	bool CreateCompletionEvent(HANDLE& event);
 	bool CreateEncodeCompletionThread();
 
@@ -152,15 +150,11 @@ private:
 	HANDLE GetCompletionEvent(std::uint32_t slot) const noexcept;
 
 	// 종료와 자원 해제
-	// 입력을 차단하고 대기자를 깨운다. 워커 합류는 수행하지 않는다.
 	void CloseInput();
-	// 제출 워커 종료 후, 완료 워커가 살아 있는 상태에서 호출한다.
 	bool DrainEncoder();
 	void RequestCompletionStop();
 	void DestroyEncodeCompletionThread();
-	// 워커 합류 후 호출자가 context gate를 보유한다.
 	void DestroyEncoderResources();
-	// 세션이 살아 있고 context gate를 보유한 상태에서 호출한다.
 	void ReleaseSlotNvEncResources(EncodeSlot& slot);
 	void DestroyCompletionEvent(HANDLE& event);
 	void DestroyEncoder();
@@ -172,20 +166,14 @@ private:
 	void HandleSharedInputFailure(HRESULT hr);
 	void ClearError();
 	void RecordError(const NvEncErrorInfo& error);
-	bool CheckHResult(
-		HRESULT result,
-		const char* operation,
-		NvEncErrorCode code = NvEncErrorCode::EncoderFaulted);
-	bool CheckNvEncodeApi(
-		NVENCSTATUS result,
-		const char* operation,
-		NvEncErrorCode code = NvEncErrorCode::EncoderFaulted);
+	bool CheckHResult(HRESULT result, const char* operation, NvEncErrorCode code = NvEncErrorCode::EncoderFaulted);
+	bool CheckNvEncodeApi(NVENCSTATUS result, const char* operation, NvEncErrorCode code = NvEncErrorCode::EncoderFaulted);
 	void EnterFaultedState(NvEncErrorCode errorCode, HRESULT detail = E_FAIL);
 	void InvokeEncodedPacketCallback(const NvEncPacket& packet);
 	void InvokeErrorCallback(NvEncErrorCode errorCode);
 
 private:
-	// 초기화 시점에 정해지고 이후 바뀌지 않는 것들
+	// 세션 동안 유지하는 디바이스·컨텍스트 참조와 외부 동기화 객체
 	Microsoft::WRL::ComPtr<ID3D11Device> m_D3D11Device;
 	Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_D3D11Context;
 	ID3D11ImmediateContextGate* m_contextGate = nullptr;
@@ -202,8 +190,8 @@ private:
 	// 슬롯 리소스
 	std::unique_ptr<D3D11VideoProcessorNV12> m_converter;
 
-	std::unique_ptr<EncodeSlot[]> m_slots;
-	std::unique_ptr<SharedInput[]> m_sharedInputs;
+	std::unique_ptr<EncodeSlot[]> m_slots;			// 인코딩을 위한 리소스 풀
+	std::unique_ptr<SharedInput[]> m_sharedInputs;  // Shared Texture 접근, 복사를 위한 리소스 풀
 
 	// 완료 워커가 재사용하며, 출력 콜백 동안 바이트를 빌려준다.
 	std::vector<std::uint8_t> m_outputBytes;
@@ -230,7 +218,7 @@ private:
 	mutable std::mutex m_pendingMutex;
 	mutable std::condition_variable m_pendingCondition;
 
-	// 읽기 위주 플래그
+	// 스레드 간 공유하는 제어 상태와 오류 분류
 	std::atomic<bool> m_forceKeyFrame{ false };
 	std::atomic<bool> m_acceptingFrames{ false };
 	std::atomic<NvEncErrorCode> m_lastError{ NvEncErrorCode::None };

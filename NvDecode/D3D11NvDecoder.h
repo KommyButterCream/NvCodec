@@ -113,10 +113,13 @@ public:
 	// =====================================================================
 	// 콜백 등록
 	// =====================================================================
+	// 초기화 후 StartDecodeThread 또는 첫 Parse 전에 등록한다. 세션 중 변경은 무시한다.
+	// 콜백에서 예외 전파·Stop·Destroy·파서 재진입을 하지 않는다.
+	// userData는 처리 종료까지 유지하며, 수명 제어와 콜백 등록은 호스트가 직렬화한다.
 	void SetFrameCallback(FrameCallback callback, void* userData);
 
 	// 프레임을 유실하거나 파이프라인이 정지했을 때 통지받는다.
-	// 콜백은 디코드 스레드에서 호출되므로 블로킹 작업을 하면 안 된다.
+	// 위 등록 규약을 따른다. 처리 호출 스레드에서 실행되므로 블로킹 작업을 피한다.
 	void SetErrorCallback(ErrorCallback callback, void* userData);
 
 	// =====================================================================
@@ -145,6 +148,9 @@ public:
 
 	// true 면 이후 디코딩이 진행되지 않는다. 복구하려면 Destroy 후 재초기화.
 	bool IsFaulted() const;
+	// 마지막으로 초기화한 오류 기록 중 최초 실패를 조회한다.
+	NvDecErrorCode GetLastError() const;
+	NvDecErrorInfo GetLastErrorInfo() const;
 
 private:
 	D3D11NvDecoder_Impl* m_impl = nullptr;

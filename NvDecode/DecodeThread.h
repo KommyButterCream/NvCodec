@@ -18,7 +18,6 @@ class DecodePacketQueue;
 class DecodeThread final : public Core::Concurrency::ThreadBase
 {
 public:
-	using FrameCallback = D3D11NvDecoder::FrameCallback;
 
 	DecodeThread();
 	~DecodeThread();
@@ -29,19 +28,12 @@ public:
 	bool Initialize(DecodePacketQueue* queue, D3D11NvDecoder_Impl* decoder);
 	void Shutdown();
 
-	void SetFrameCallback(FrameCallback callback, void* userData);
 
 private:
 	void Run() override;
-
-	// 콜백을 잠금 아래에서 호출한다. 호출 중에 userData 가 교체되지 않도록.
-	void DispatchFrame(const D3D11NvDecoder::Frame& frame);
 
 private:
 	DecodePacketQueue* m_inputQueue = nullptr;
 	D3D11NvDecoder_Impl* m_decoder = nullptr;
 
-	FrameCallback m_frameCallback = nullptr;
-	void* m_frameCallbackUserData = nullptr;
-	mutable SRWLOCK m_callbackLock = SRWLOCK_INIT;
 };

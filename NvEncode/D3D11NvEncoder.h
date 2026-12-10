@@ -8,8 +8,7 @@
 #include <Windows.h>
 #include <memory> // for std::unique_ptr
 
-#include "NvEncConfig.h"
-#include "NvEncPacket.h"
+#include "NvEncTypes.h"
 
 #ifdef BUILD_D3D11_NVIDIA_CODEC_DLL
 #define D3D11_NVIDIA_ENCODER_API __declspec(dllexport)

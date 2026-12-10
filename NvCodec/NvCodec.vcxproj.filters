@@ -41,7 +41,7 @@
     <ClCompile Include="..\NvEncode\EncodeCompletionThread.cpp">
       <Filter>NvEncode</Filter>
     </ClCompile>
-    <ClCompile Include="..\NvEncode\EncodeFrameQueue.cpp">
+    <ClCompile Include="..\NvEncode\EncodeFrameMailbox.cpp">
       <Filter>NvEncode</Filter>
     </ClCompile>
     <ClCompile Include="..\NvEncode\EncodeThread.cpp">
@@ -58,7 +58,7 @@
     <ClInclude Include="..\NvEncode\D3D11VideoProcessorNV12.h">
       <Filter>NvEncode</Filter>
     </ClInclude>
-    <ClInclude Include="..\NvEncode\NvEncPacket.h">
+    <ClInclude Include="..\NvEncode\NvEncTypes.h">
       <Filter>NvEncode</Filter>
     </ClInclude>
     <ClInclude Include="..\NvDecode\DecodePacketQueue.h">
@@ -79,7 +79,7 @@
     <ClInclude Include="..\NvEncode\EncodeCompletionThread.h">
       <Filter>NvEncode</Filter>
     </ClInclude>
-    <ClInclude Include="..\NvEncode\EncodeFrameQueue.h">
+    <ClInclude Include="..\NvEncode\EncodeFrameMailbox.h">
       <Filter>NvEncode</Filter>
     </ClInclude>
     <ClInclude Include="..\NvEncode\EncodeThread.h">
@@ -90,9 +90,6 @@
     </ClInclude>
     <ClInclude Include="pch.h">
       <Filter>헤더 파일</Filter>
-    </ClInclude>
-    <ClInclude Include="..\NvEncode\NvEncConfig.h">
-      <Filter>NvEncode</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>

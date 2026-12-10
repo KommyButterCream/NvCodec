@@ -22,6 +22,7 @@ class D3D11VideoProcessorNV12
 public:
 	D3D11VideoProcessorNV12();
 	~D3D11VideoProcessorNV12();
+
     D3D11VideoProcessorNV12(const D3D11VideoProcessorNV12&) = delete;
     D3D11VideoProcessorNV12& operator=(const D3D11VideoProcessorNV12&) = delete;
     D3D11VideoProcessorNV12(D3D11VideoProcessorNV12&&) = delete;
@@ -36,16 +37,18 @@ public:
 		std::uint32_t slotCount,
 		ID3D11ImmediateContextGate* contextGate);
 
-	// 주의 : 초기화 중 호출자가 context gate를 보유한 상태에서 호출한다.
-	HRESULT SetSlotTextures(
+	// 외부에서 입력받은 input, output 텍스처의 View 를 생성
+	HRESULT CreateTextureViews(
 		std::uint32_t slot,
-		ID3D11Texture2D* input,
-		ID3D11Texture2D* output);
+		ID3D11Texture2D* inputBGRA,
+		ID3D11Texture2D* outputNV12);
 
-	HRESULT Convert(std::uint32_t slot);
+	HRESULT ConvertBGRAtoNV12(std::uint32_t slot);
+
 	void Destroy();
 
 private:
+	// BGRA->NV12 변환 input, output view 를 소유
 	struct NV12ConvertSlotViews
 	{
 		Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> input;

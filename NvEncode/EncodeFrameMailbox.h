@@ -5,7 +5,8 @@
 
 #include "NvEncTypes.h"
 
-// 최신 대기 입력 하나를 유지하고, 처리 중인 입력과 반납을 관리한다.
+// Shared Pool 에서 최신 대기 입력 하나를 유지하고, 처리 중인 입력과 반납을 관리한다.
+// 공유 입력 풀을 처리한다. 인코더 풀이 아니다.
 class EncodeFrameMailbox
 {
 public:

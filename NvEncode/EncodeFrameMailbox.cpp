@@ -6,6 +6,7 @@
 
 EncodeFrameMailbox::~EncodeFrameMailbox()
 {
+    // 입력 접수를 종료하고 남은 대기 입력과 획득된 입력을 반납한다.
     Shutdown();
 
     ReleaseReadFrame();
@@ -13,6 +14,7 @@ EncodeFrameMailbox::~EncodeFrameMailbox()
 
 bool EncodeFrameMailbox::Initialize(ReleaseFrameCallback callback, void* userData)
 {
+    // 이전 입력을 정리하고 반납 콜백을 등록한 뒤 입력 접수를 시작한다.
     if (!callback)
     {
         return false;
@@ -33,6 +35,7 @@ bool EncodeFrameMailbox::Initialize(ReleaseFrameCallback callback, void* userDat
 
 void EncodeFrameMailbox::Shutdown()
 {
+    // 입력 접수를 중단하고 대기 입력을 반납한 뒤 대기 중인 워커를 깨운다.
     InputFrame released = {};
 
     {
@@ -57,6 +60,7 @@ void EncodeFrameMailbox::Shutdown()
 
 bool EncodeFrameMailbox::PostFrame(const InputFrame& frame)
 {
+    // 최신 입력을 대기 항목으로 접수하고 교체된 이전 입력을 반납한다.
     if (frame.sourceSlotId < 0 || frame.inputToken == 0)
     {
         // 토큰 == 0 은 초기화 되지 않은 값으로 사용하므로
@@ -100,6 +104,7 @@ bool EncodeFrameMailbox::PostFrame(const InputFrame& frame)
 
 EncodeFrameMailbox::InputFrame* EncodeFrameMailbox::AcquireReadFrame()
 {
+    // 입력을 기다려 대기 항목을 처리 중 상태로 옮기고 그 주소를 반환한다.
     std::unique_lock<std::mutex> lock(m_mutex);
 
     if (m_hasHeldFrame)
@@ -133,6 +138,7 @@ EncodeFrameMailbox::InputFrame* EncodeFrameMailbox::AcquireReadFrame()
 
 void EncodeFrameMailbox::ReleaseReadFrame()
 {
+    // 워커가 획득한 입력의 사용을 끝내고 반납 콜백을 호출한다.
     InputFrame released = {};
 
     // held를 비우고 반납 콜백 호출
@@ -153,12 +159,15 @@ void EncodeFrameMailbox::ReleaseReadFrame()
 
 bool EncodeFrameMailbox::IsRunning() const
 {
+    // 메일박스가 입력을 접수하는 상태인지 잠금으로 보호하여 조회한다.
     std::lock_guard<std::mutex> lock(m_mutex);
+
     return m_running;
 }
 
 void EncodeFrameMailbox::ReleaseInputFrame(const InputFrame& frame)
 {
+    // 유효한 입력 토큰을 반납 콜백에 전달하여 호스트에 사용 완료를 알린다.
     // 콜백은 세션 동안 고정되며 모든 호출은 메일박스 잠금 밖에서 수행한다.
     // 등록된 콜백을 호출하면서 token 반납 및 외부 Shared Texture 반납 처리 수행.
     if (frame.inputToken != 0 && m_releaseCallback)

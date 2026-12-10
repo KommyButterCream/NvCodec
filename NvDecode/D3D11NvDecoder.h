@@ -107,7 +107,7 @@ public:
 	//
 	// 큐가 자기 버퍼로 복사하므로 packet.data 는 이 호출이 반환하면
 	// 재사용해도 된다. 큐가 가득 차면 가장 오래된 것이 버려지고,
-	// 그 수는 GetStats 의 droppedInputQueue 로 나온다.
+	// 입력 큐 포화 시의 폐기 정책은 별도로 관리한다.
 	bool EnqueuePacket(const NvDecPacket& packet);
 
 	// =====================================================================
@@ -142,11 +142,6 @@ public:
 	// Retain only an acquired frame (e.g. inside FrameCallback). Release once per retain.
 	// All retained frames must be released before Destroy; reconfiguration waits for them.
 	bool RetainFrame(const Frame& frame);
-
-	// =====================================================================
-	// 통계 / 상태 조회
-	// =====================================================================
-	void GetStats(NvDecStats& stats) const;
 
 	// true 면 이후 디코딩이 진행되지 않는다. 복구하려면 Destroy 후 재초기화.
 	bool IsFaulted() const;

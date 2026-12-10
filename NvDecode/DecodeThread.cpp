@@ -60,11 +60,6 @@ void DecodeThread::SetFrameCallback(FrameCallback callback, void* userData)
 	::ReleaseSRWLockExclusive(&m_callbackLock);
 }
 
-void DecodeThread::FillStats(NvDecStats& stats) const
-{
-	stats.packetsFailed = static_cast<uint64_t>(::ReadAcquire64(&m_packetsFailedCount));
-}
-
 void DecodeThread::DispatchFrame(const D3D11NvDecoder::Frame& frame)
 {
 	::AcquireSRWLockShared(&m_callbackLock);
@@ -103,17 +98,13 @@ void DecodeThread::Run()
 				//
 				// AcquireFrame 으로 받은 프레임은 반드시 ReleaseFrame 으로 돌려줘야
 				// 그 슬롯이 재사용된다. 콜백이 반환하면 다 쓴 것으로 보고 반납한다.
-				// 콜백 밖으로 텍스처를 들고 나가려면 앱이 직접 AcquireFrame /
-				// ReleaseFrame 을 쓰고 이 스레드를 쓰지 않아야 한다.
+				// 콜백 밖에서 사용하려면 RetainFrame으로 참조를 유지하고
+				// 사용 후 ReleaseFrame으로 반납한다.
 				while (D3D11NvDecoder::Frame* frame = m_decoder->AcquireFrame())
 				{
 					DispatchFrame(*frame);
 					m_decoder->ReleaseFrame(frame);
 				}
-			}
-			else
-			{
-				::InterlockedIncrement64(&m_packetsFailedCount);
 			}
 		}
 

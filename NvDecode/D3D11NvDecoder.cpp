@@ -118,15 +118,6 @@ void D3D11NvDecoder::ReleaseFrame(Frame* frame)
 	m_impl->ReleaseFrame(frame);
 }
 
-// =============================================================================
-// 통계 / 상태 조회
-// =============================================================================
-
-void D3D11NvDecoder::GetStats(NvDecStats& stats) const
-{
-	m_impl->GetStats(stats);
-}
-
 bool D3D11NvDecoder::IsFaulted() const
 {
 	return m_impl->IsFaulted();

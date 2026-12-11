@@ -32,17 +32,6 @@ class DecodeThread;
 class D3D11NvDecoder_Impl
 {
 public:
-	struct VideoFormatDesc
-	{
-		std::uint32_t codedWidth = 0;
-		std::uint32_t codedHeight = 0;
-		std::uint32_t maxCodedWidth = 0;
-		std::uint32_t maxCodedHeight = 0;
-		std::uint32_t outputWidth = 0;
-		std::uint32_t outputHeight = 0;
-		std::uint32_t decodeSurfaceCount = 0;
-	};
-
 	using ErrorCallback = D3D11NvDecoder::ErrorCallback;
 	using Frame = D3D11NvDecoder::Frame;
 
@@ -54,6 +43,8 @@ public:
 
 	D3D11NvDecoder_Impl(const D3D11NvDecoder_Impl&) = delete;
 	D3D11NvDecoder_Impl& operator=(const D3D11NvDecoder_Impl&) = delete;
+	D3D11NvDecoder_Impl(D3D11NvDecoder_Impl&&) = delete;
+	D3D11NvDecoder_Impl& operator=(D3D11NvDecoder_Impl&&) = delete;
 
 	// =====================================================================
 	// 초기화 / 종료
@@ -99,37 +90,75 @@ public:
 	NvDecErrorInfo GetLastErrorInfo() const;
 
 private:
-	// --- 파서 콜백 (NVDEC) ---
+	friend class DecodeThread;
+
+	// 호출 스레드의 CUDA 컨텍스트를 설정하고 이전 컨텍스트를 복원한다.
+	class ScopedCudaContext;
+
+	static constexpr std::uint32_t kMinOutputSlotCount = 2;
+	static constexpr std::uint32_t kMaxOutputSlotCount = 32;
+
+	// NVDEC 시퀀스 콜백의 반환 규약이다.
+	static constexpr std::int32_t kSequenceFailed = 0;
+	static constexpr std::int32_t kKeepSurfaceCount = 1;
+
+	struct VideoFormatDesc
+	{
+		std::uint32_t codedWidth = 0;
+		std::uint32_t codedHeight = 0;
+		std::uint32_t maxCodedWidth = 0;
+		std::uint32_t maxCodedHeight = 0;
+		std::uint32_t outputWidth = 0;
+		std::uint32_t outputHeight = 0;
+		std::uint32_t decodeSurfaceCount = 0;
+	};
+
+	struct DecodeOutputSlot
+	{
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> texture; // BGRA 출력 텍스처 소유
+		Microsoft::WRL::ComPtr<IDXGIKeyedMutex> keyedMutex; // 공유 텍스처 접근권 동기화
+		CUgraphicsResource cudaResource = nullptr; // 텍스처의 CUDA interop 등록
+		CUevent decodeCompleteEvent = nullptr; // 변환·복사 완료 이벤트
+		CUdeviceptr bgraBuffer = 0; // BGRA 변환 결과 저장 메모리
+		std::size_t bgraPitch = 0; // 해당 버퍼의 실제 행 간격
+		Frame frame = {}; // 텍스처를 빌려주는 프레임 정보
+		std::uint32_t referenceCount = 0; // m_frameMutex로 보호하는 외부 참조 수
+	};
+
+private:
+	// 초기화
+	bool CreateCudaResources();
+	bool CreateInputQueue(std::size_t depth, std::size_t bufferSize);
+
+	// 출력 자원 생성
+	bool CreateOutputSlots();
+	bool CreateConversionBuffers();
+
+	// NVDEC 콜백 진입점
 	static std::int32_t CUDAAPI VideoSequenceCallback(void* userData, CUVIDEOFORMAT* format);
 	static std::int32_t CUDAAPI PictureDecodeCallback(void* userData, CUVIDPICPARAMS* pictureParams);
 	static std::int32_t CUDAAPI PictureDisplayCallback(void* userData, CUVIDPARSERDISPINFO* displayInfo);
 
+	// 스트림 설정과 디코딩
 	std::int32_t OnVideoSequence(CUVIDEOFORMAT* format);
-	std::int32_t OnPictureDecode(CUVIDPICPARAMS* pictureParams);
-	bool CopyDecodedFrameToOutput(std::uint32_t slot, CUdeviceptr decodedFrame, std::size_t sourcePitch);
-	std::int32_t OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo);
-
-	// --- 초기화 / 리소스 생성 ---
-	bool CreateCudaResources();
-
-	bool CreateOutputSlots();
-	void WaitForFrameReturns();
-	bool DestroyOutputSlots();
-
-	bool CreateBGRAStagingBuffers();
-	bool DestroyBGRAStagingBuffers();
-
-	bool WaitForGpuWork();
-	bool CreateInputQueue(std::size_t depth, std::size_t bufferSize);
-
-	// 파서 규약에 따라 실패는 0, 기존 서페이스 수 유지는 1,
-	// 새 서페이스 수를 지정할 때는 2 이상의 값을 반환한다.
+	// 실패는 0, 기존 서페이스 수 유지는 1, 새 서페이스 수 지정은 2 이상이다.
 	std::int32_t ReconfigureForVideoFormat(CUVIDEOFORMAT* videoFormat);
+	std::int32_t OnPictureDecode(CUVIDPICPARAMS* pictureParams);
 
-	// --- 오류 / 콜백 통지 ---
-	// CUDA context의 push/pop을 이 Impl의 오류 기록에 연결한다.
-	class ScopedCudaContext;
+	// 출력 프레임 생성
+	std::int32_t OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo);
+	bool CopyDecodedFrameToOutput(std::uint32_t slot, CUdeviceptr decodedFrame, std::size_t sourcePitch);
 
+	// 출력 프레임 수명
+	bool IsSlotReferenced(std::uint32_t slot) const;
+	void WaitForFrameReturns();
+
+	// GPU 완료 대기와 자원 해제
+	bool WaitForGpuWork();
+	bool DestroyOutputSlots();
+	bool DestroyConversionBuffers();
+
+	// 오류 기록
 	void ClearError();
 	void RecordError(const NvDecErrorInfo& error);
 
@@ -157,36 +186,13 @@ private:
 		const char* operation = nullptr,
 		std::source_location location = std::source_location::current());
 
+	// 사용자 콜백 통지
 	void InvokeFrameCallback(const Frame& frame);
 	void InvokeErrorCallback(NvDecErrorCode errorCode);
 
-	// --- 조회 ---
-	bool IsSlotReferenced(std::uint32_t slot) const;
-
 private:
-	friend class DecodeThread;
-
-	// 출력 슬롯. 하나의 슬롯 번호가 아래를 전부 색인한다.
-	// 엔코더의 슬롯 링과 같은 구조다.
-	static constexpr std::uint32_t kMaxOutputSlotCount = 32;
-	static constexpr std::uint32_t kMinOutputSlotCount = 2;
-	static constexpr std::int32_t kSequenceFailed = 0;
-	static constexpr std::int32_t kKeepSurfaceCount = 1;
-
-	struct DecodeOutputSlot
-	{
-		Microsoft::WRL::ComPtr<ID3D11Texture2D> texture; // BGRA 출력 텍스처 소유
-		Microsoft::WRL::ComPtr<IDXGIKeyedMutex> keyedMutex; // 공유 텍스처 접근권 동기화
-		CUgraphicsResource cudaResource = nullptr; // 텍스처의 CUDA interop 등록
-		CUevent decodeCompleteEvent = nullptr; // 변환·복사 완료 이벤트
-		CUdeviceptr bgraBuffer = 0; // BGRA 변환 결과 저장 메모리
-		std::size_t bgraPitch = 0; // 해당 버퍼의 실제 행 간격
-		Frame frame = {}; // 텍스처를 빌려주는 프레임 정보
-		std::uint32_t referenceCount = 0; // m_frameMutex로 보호하는 외부 참조 수
-	};
-
 	// =====================================================================
-	// 초기화 시점에 정해지고 이후 바뀌지 않는 것들
+	// 디바이스와 CUDA / NVDEC 자원
 	// =====================================================================
 	Microsoft::WRL::ComPtr<ID3D11Device> m_device;
 	ID3D11ImmediateContextGate* m_contextGate = nullptr;
@@ -226,7 +232,7 @@ private:
 	// 직접 Parse하는 경우에는 생성하지 않는다.
 	std::unique_ptr<DecodeThread> m_decodeThread;
 
-	// StartDecodeThread 이전에 SetFrameCallback 이 불릴 수 있다.
+	// 시작 시도 또는 첫 Parse 이후에는 콜백 구성을 유지한다.
 	D3D11NvDecoder::FrameCallback m_frameCallback = nullptr;
 	void* m_frameCallbackUserData = nullptr;
 
@@ -246,7 +252,7 @@ private:
 	mutable std::mutex m_errorMutex;
 	NvDecErrorInfo m_lastErrorInfo = {};
 
-	// 호스트의 초기화·시작·종료·콜백 등록 호출은 직렬화한다.
-	// 시작 시도 또는 첫 Parse부터 Destroy까지 콜백 변경을 금지한다.
+	// 초기화·시작·종료·콜백 등록은 호스트가 직렬화한다.
+	// 시작 시도 또는 첫 Parse부터 Destroy까지 세션 구성을 고정한다.
 	bool m_sessionStarted = false;
 };

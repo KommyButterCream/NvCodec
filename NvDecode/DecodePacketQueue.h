@@ -5,6 +5,7 @@
 #include <cstdint>            // for std::uint8_t, std::uint64_t
 #include <memory>             // for std::unique_ptr
 #include <mutex>              // for std::mutex
+#include <vector>             // for std::vector
 
 #include "NvDecTypes.h"
 
@@ -16,7 +17,7 @@
 #endif
 #endif
 
-// 패킷을 복사해서 보관하는 고정 용량 FIFO다.
+// 패킷 개수는 고정하고 각 입력 버퍼는 필요할 때 확장하는 FIFO다.
 // 생산자는 여러 개일 수 있지만 소비자는 하나만 사용한다.
 class DecodePacketQueue
 {
@@ -25,7 +26,8 @@ public:
 
 	struct DecodePacketItem
 	{
-		std::uint8_t* data = nullptr;
+		// 확보한 저장 공간은 반납해도 유지하며, 유효 데이터 길이는 size로 구분한다.
+		std::vector<std::uint8_t> data;
 		std::size_t size = 0;
 		std::uint64_t timestamp = 0;
 	};
@@ -42,10 +44,10 @@ public:
 public:
 	// 초기화·재초기화·소멸은 큐에 접근하는 모든 스레드가 멈춘 상태에서 수행한다.
 	// 재초기화 전에는 Shutdown과 획득한 패킷의 반납을 완료해야 한다.
-	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool Initialize(std::size_t packetCount, std::size_t bufferSize);
+	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool Initialize(std::size_t packetCount, std::size_t initialPacketCapacity, std::size_t maxPacketSize);
 
 	// 성공하면 원본 데이터는 즉시 재사용할 수 있다.
-	// 포화·종료·잘못된 입력이면 기존 데이터를 변경하지 않고 false를 반환한다.
+	// 포화·종료·잘못된 입력·상한 초과·할당 실패이면 기존 패킷을 유지하고 false를 반환한다.
 	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool EnqueuePacket(const InputPacket& packet);
 
 	// 패킷이 들어오거나 큐가 닫힐 때까지 기다린다.
@@ -64,10 +66,9 @@ public:
 
 private:
 	std::size_t m_packetCount = 0;
-	std::size_t m_bufferSize = 0;
+	std::size_t m_maxPacketSize = 0;
 
-	// 각 항목의 data는 이 연속 버퍼의 서로 다른 구간을 가리킨다.
-	std::unique_ptr<std::uint8_t[]> m_buffers;
+	// 항목 배열은 이동하지 않으며, 생산자는 비어 있는 항목의 버퍼만 확장한다.
 	std::unique_ptr<DecodePacketItem[]> m_items;
 
 	std::size_t m_writePos = 0;

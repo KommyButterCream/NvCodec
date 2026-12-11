@@ -130,8 +130,8 @@ private:
 	bool CreateInputQueue(std::size_t depth, std::size_t bufferSize);
 
 	// 출력 자원 생성
-	bool CreateOutputSlots();
-	bool CreateConversionBuffers();
+	bool CreateOutputResources();
+	bool CreateOutputResource(DecodeOutputSlot& output);
 
 	// NVDEC 콜백 진입점
 	static std::int32_t CUDAAPI VideoSequenceCallback(void* userData, CUVIDEOFORMAT* format);
@@ -154,8 +154,8 @@ private:
 
 	// GPU 완료 대기와 자원 해제
 	bool WaitForGpuWork();
-	bool DestroyOutputSlots();
-	bool DestroyConversionBuffers();
+	bool DestroyOutputResource(DecodeOutputSlot& output);
+	bool DestroyOutputResources();
 	bool DestroyCudaResources();
 
 	// 모든 자원 해제 후 세션 상태를 초기화한다.
@@ -218,8 +218,6 @@ private:
 	std::uint64_t m_outputPoolGeneration = 0;
 	std::array<DecodeOutputSlot, kMaxOutputSlotCount> m_outputSlots = {};
 
-	std::uint32_t m_outputTextureWidth = 0;
-	std::uint32_t m_outputTextureHeight = 0;
 
 	// NVDEC 가 준 원본 포맷과, 그것을 이 클래스가 쓰기 좋게 풀어 둔 사본.
 	// 스트림 포맷이 바뀌었는지는 원본끼리 비교해서 판단한다.

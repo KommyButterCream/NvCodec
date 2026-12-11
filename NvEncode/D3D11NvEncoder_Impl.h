@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <cstdint> // for std::int32_t, std::uint32_t, std::uint64_t, std::uint8_t
 
@@ -37,7 +37,9 @@ public:
 	using EncodedPacketCallback = void (*)(const NvEncPacket& packet, void* userData);
 	using ErrorCallback = void (*)(NvEncErrorCode errorCode, void* userData);
 
+	// =====================================================================
 	// 생성 / 소멸
+	// =====================================================================
 	D3D11NvEncoder_Impl();
 	~D3D11NvEncoder_Impl();
 
@@ -47,33 +49,47 @@ public:
 	D3D11NvEncoder_Impl& operator=(D3D11NvEncoder_Impl&&) = delete;
 
 public:
+	// =====================================================================
 	// 초기화 / 종료
+	// =====================================================================
 	bool Initialize(
 		ID3D11Device* device,
 		const NvEncConfig& config,
 		ID3D11ImmediateContextGate* contextGate);
 	void Destroy();
 
-	// 공유 입력 풀 (생산자 디바이스 연결)
+	// =====================================================================
+	// 공유 입력 풀 등록
+	// =====================================================================
 	bool RegisterSharedInputPool(const HANDLE* sharedHandles, std::uint32_t count);
 
+	// =====================================================================
 	// 인코드 스레드 제어
+	// =====================================================================
 	bool StartEncodeThread();
 	void StopEncodeThread();
 
-	// 유입. 인코드 스레드가 꺼내 간다.
+	// =====================================================================
+	// 입력 프레임 접수
+	// =====================================================================
 	bool EnqueueFrame(const NvEncInputFrame& frame);
 
+	// =====================================================================
 	// 콜백 등록
+	// =====================================================================
 	void SetEncodedPacketCallback(EncodedPacketCallback callback, void* userData);
 	void SetErrorCallback(ErrorCallback callback, void* userData);
 	void SetFrameReleaseCallback(NvEncFrameReleaseCallback callback, void* userData);
 
-	// 키프레임 요청과 제출 슬롯 회수 대기
+	// =====================================================================
+	// 키프레임 요청 / 제출 프레임 완료 대기
+	// =====================================================================
 	void RequestKeyFrame() noexcept;
 	bool WaitForPendingFrames(std::uint32_t timeoutMilliseconds) const;
 
+	// =====================================================================
 	// 상태 / 설정 조회
+	// =====================================================================
 	void GetConfig(NvEncConfig& config) const noexcept;
 	std::uint32_t GetPendingFrameCount() const;
 	bool IsFaulted() const noexcept;
@@ -84,8 +100,14 @@ private:
 	friend class EncodeCompletionThread;
 	friend class EncodeThread;
 
+	// =====================================================================
+	// 인코딩 풀 크기 상수
+	// =====================================================================
 	static constexpr std::uint32_t kMinEncodeBufferCount = 2U;
 
+	// =====================================================================
+	// 제출 상태 / 인코딩 슬롯 / 공유 입력 형식
+	// =====================================================================
 	struct PendingFrame
 	{
 		std::uint64_t frameId = 0;
@@ -115,7 +137,9 @@ private:
 	};
 
 private:
-	// 초기화와 자원 생성
+	// =====================================================================
+	// 초기화 / 자원 생성
+	// =====================================================================
 	bool ValidateInitializeArguments(ID3D11Device* device, const NvEncConfig& config);
 	bool CreateEncoderResources();
 	bool LoadNvEncApi();
@@ -130,7 +154,9 @@ private:
 	bool CreateCompletionEvent(HANDLE& event);
 	bool CreateEncodeCompletionThread();
 
-	// 입력 준비와 제출
+	// =====================================================================
+	// 입력 준비 / 인코딩 제출
+	// =====================================================================
 	bool IsInitialized() const noexcept;
 	bool CanSubmitFrame() const;
 	bool WaitForInputSlot();
@@ -140,7 +166,9 @@ private:
 	bool EncodePicture(std::uint32_t slot);
 	std::uint32_t GetInputSlotIndex() const noexcept;
 
-	// 출력 대기와 회수
+	// =====================================================================
+	// 출력 완료 대기 / 회수
+	// =====================================================================
 	bool WaitForOutput();
 	bool ProcessEncodeCompletion(HANDLE stopEvent);
 	HRESULT WaitForEncodeCompletion(std::uint32_t slot, HANDLE stopEvent);
@@ -151,7 +179,9 @@ private:
 	std::uint32_t GetOutputSlotIndex() const noexcept;
 	HANDLE GetCompletionEvent(std::uint32_t slot) const noexcept;
 
-	// 종료와 자원 해제
+	// =====================================================================
+	// 종료 / 자원 해제
+	// =====================================================================
 	void CloseInput();
 	bool DrainEncoder();
 	void RequestCompletionStop();
@@ -164,62 +194,73 @@ private:
 	void DestroyEncodeSlots();
 	void UnregisterSharedInputPool();
 
-	// 오류 기록과 콜백
+	// =====================================================================
+	// 오류 기록 / 결과 확인
+	// =====================================================================
 	void HandleSharedInputFailure(HRESULT hr);
 	void ClearError();
 	void RecordError(const NvEncErrorInfo& error);
 	bool CheckHResult(HRESULT result, const char* operation, NvEncErrorCode code = NvEncErrorCode::EncoderFaulted);
 	bool CheckNvEncodeApi(NVENCSTATUS result, const char* operation, NvEncErrorCode code = NvEncErrorCode::EncoderFaulted);
 	void EnterFaultedState(NvEncErrorCode errorCode, HRESULT detail = E_FAIL);
+
+	// =====================================================================
+	// 사용자 콜백 통지
+	// =====================================================================
 	void InvokeEncodedPacketCallback(const NvEncPacket& packet);
 	void InvokeErrorCallback(NvEncErrorCode errorCode);
 
 private:
-	// 세션 동안 유지하는 디바이스·컨텍스트 참조와 외부 동기화 객체
+	// =====================================================================
+	// 디바이스 / 컨텍스트 / NVENC 세션
+	// =====================================================================
 	Microsoft::WRL::ComPtr<ID3D11Device> m_D3D11Device;
 	Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_D3D11Context;
 	ID3D11ImmediateContextGate* m_contextGate = nullptr;
-
 	void* m_encoderHandle = nullptr;
 	NV_ENCODE_API_FUNCTION_LIST m_nvenc = {};
 
-	// NVENC 에 그대로 넘기는 구조체. 앱이 준 원본은 m_userConfig 쪽이다.
+	// =====================================================================
+	// NVENC 초기화 설정 / 슬롯 수
+	// =====================================================================
 	NV_ENC_INITIALIZE_PARAMS m_initParameters = {};
 	NV_ENC_CONFIG m_nvencConfig = {};
-
 	std::uint32_t m_encodeSlotCount = 1;
 
-	// 슬롯 리소스
+	// =====================================================================
+	// 변환기 / 입력 및 인코딩 자원
+	// =====================================================================
 	std::unique_ptr<D3D11VideoProcessorNV12> m_converter;
-
 	std::unique_ptr<EncodeSlot[]> m_slots;			// 인코딩을 위한 리소스 풀
 	std::unique_ptr<SharedInput[]> m_sharedInputs;  // Shared Texture 접근, 복사를 위한 리소스 풀
-
-	// 완료 워커가 재사용하며, 출력 콜백 동안 바이트를 빌려준다.
 	std::vector<std::uint8_t> m_outputBytes;
-
 	std::uint32_t m_sharedInputCount = 0;
 
-	// 이벤트 / 스레드
+	// =====================================================================
+	// 완료 이벤트 / 워커 / 입력 메일박스
+	// =====================================================================
 	HANDLE m_eosCompletionEvent = nullptr;
-
 	std::unique_ptr<EncodeCompletionThread> m_encodeCompletionThread;
-
-	// 입력 제출 워커. 앱이 StartEncodeThread 를 부를 때만 생성된다.
 	std::unique_ptr<EncodeThread> m_encodeThread;
-
-	// 입력 메일박스. 소비자가 이 인코더 하나뿐이라 인코더가 소유한다.
 	std::unique_ptr<EncodeFrameMailbox> m_inputMailbox;
 
+	// =====================================================================
+	// 프레임 타임스탬프 / 제출 및 회수 순서
+	// =====================================================================
 	std::uint64_t m_timestamp = 0;
-	std::uint32_t m_inputSequence = 0; // 엔코드 스레드가 사용
+	std::uint32_t m_inputSequence = 0;  // 엔코드 스레드가 사용
 	std::uint32_t m_outputSequence = 0;	// 완료 스레드가 사용
 
-	// pending 슬롯과 개수는 같은 mutex로 보호한다. 콜백·드라이버 호출은 락 밖에서 수행한다.
+	// =====================================================================
+	// 제출 프레임 수 / 완료 대기 동기화
+	// =====================================================================
 	std::uint32_t m_pendingFrameCount = 0;
 	mutable std::mutex m_pendingMutex;
 	mutable std::condition_variable m_pendingCondition;
 
+	// =====================================================================
+	// 스레드 제어 / 오류 상태
+	// =====================================================================
 	// 스레드 간 공유하는 제어 상태와 오류 분류
 	std::atomic<bool> m_forceKeyFrame{ false };
 	std::atomic<bool> m_acceptingFrames{ false };
@@ -228,19 +269,25 @@ private:
 	NvEncErrorInfo m_lastErrorInfo = {};
 	std::atomic<bool> m_faulted{ false };
 
+	// =====================================================================
+	// 세션 구성 상태 / 입력 반납 콜백
+	// =====================================================================
 	// 호스트 수명 주기 호출은 직렬화하며, 입력 제출은 Stop 전에 모두 종료한다.
-	// 시작 시도부터 Destroy까지 유지하여 재시작과 콜백 변경을 차단한다.
-	bool m_sessionStarted = false;
+	bool m_sessionStarted = false; // 시작 시도부터 Destroy까지 유지하여 재시작과 콜백 변경을 차단
 	NvEncFrameReleaseCallback m_frameReleaseCallback = nullptr;
 	void* m_frameReleaseUserData = nullptr;
 
-	// 콜백 / 설정
+	// =====================================================================
+	// 출력 / 오류 콜백
+	// =====================================================================
 	EncodedPacketCallback m_encodedPacketCallback = nullptr;
 	void* m_encodedPacketCallbackUserData = nullptr;
 	ErrorCallback m_errorCallback = nullptr;
 	void* m_errorCallbackUserData = nullptr;
 
-	// 초기화 설정이다. 실행 중에는 변경하지 않는다.
+	// =====================================================================
+	// 사용자 초기화 설정
+	// =====================================================================
 	NvEncConfig m_userConfig = {};
 };
 

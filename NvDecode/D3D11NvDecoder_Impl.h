@@ -94,6 +94,8 @@ private:
 
 	// 호출 스레드의 CUDA 컨텍스트를 설정하고 이전 컨텍스트를 복원한다.
 	class ScopedCudaContext;
+	// NVDEC 입력 매핑과 공유 출력 접근권을 처리 범위 동안 유지한다.
+	class ScopedFrameAccess;
 
 	static constexpr std::uint32_t kMinOutputSlotCount = 2;
 	static constexpr std::uint32_t kMaxOutputSlotCount = 32;
@@ -152,6 +154,8 @@ private:
 	// 출력 프레임 생성
 	std::int32_t OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo);
 	bool CopyDecodedFrameToOutput(std::uint32_t slot, CUdeviceptr decodedFrame, std::size_t sourcePitch);
+	bool ConvertAndCopyFrame(DecodeOutputSlot& output, CUarray destinationArray,
+		CUdeviceptr decodedFrame, std::size_t sourcePitch);
 
 	// 출력 프레임 수명
 	bool IsSlotReferenced(std::uint32_t slot) const;

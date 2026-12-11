@@ -477,7 +477,7 @@ bool D3D11NvDecoder_Impl::GetSharedOutputPool(D3D11NvDecoder::SharedOutputPool& 
 
 	// 현재 풀 등록 경로는 keyed mutex를 사용하는 공유 출력 모드에서만 제공한다.
 	// 출력 슬롯은 스트림 포맷을 확인한 뒤 생성되므로 초기화 직후에는 없을 수 있다.
-	if (!m_config.sharedOutputTextureMode || !m_config.sharedOutputKeyedMutex || !m_outputSlotCount)
+	if (IsFaulted() || !m_config.sharedOutputTextureMode || !m_config.sharedOutputKeyedMutex || !m_outputSlotCount)
 	{
 		return false;
 	}
@@ -486,13 +486,16 @@ bool D3D11NvDecoder_Impl::GetSharedOutputPool(D3D11NvDecoder::SharedOutputPool& 
 	{
 		// 모든 슬롯의 핸들이 준비돼 있어야 풀 전체를 소비자에게 등록할 수 있다.
 		// 실패 시 false를 반환하므로 호출자는 부분적으로 채워진 결과를 사용하면 안 된다.
-		if (!m_outputSlots[i].frame.sharedHandle)
+		const auto& output = m_outputSlots[i];
+		if (!output.texture || !output.keyedMutex || !output.cudaResource ||
+			!output.bgraBuffer || !output.frame.texture || !output.frame.sharedHandle ||
+			output.frame.poolGeneration != m_outputPoolGeneration)
 		{
 			return false;
 		}
 
 		// 핸들 값만 빌려준다. 소비자는 자신의 디바이스에서 열어 텍스처 참조를 확보한다.
-		pool.handles[i] = m_outputSlots[i].frame.sharedHandle;
+		pool.handles[i] = output.frame.sharedHandle;
 	}
 
 	// 유효한 핸들 개수와 풀 세대를 전달한다. 세대가 바뀌면 소비자는 풀을 다시 등록해야 한다.
@@ -641,162 +644,121 @@ bool D3D11NvDecoder_Impl::CreateInputQueue(std::size_t depth, std::size_t buffer
 // 출력 자원 생성
 // =============================================================================
 
-bool D3D11NvDecoder_Impl::CreateOutputSlots()
+bool D3D11NvDecoder_Impl::CreateOutputResources()
 {
-	// 출력 텍스처와 CUDA 등록을 미리 준비하여 프레임마다 재사용한다.
-	// 외부에 전달하는 Frame은 해당 텍스처를 빌려주는 정보다.
-
-	const bool resizeRequired = 
-		(m_outputTextureWidth != m_videoFormatDesc.outputWidth) ||
-		(m_outputTextureHeight != m_videoFormatDesc.outputHeight);
-
-	// 모든 슬롯이 갖춰져 있는지 확인한다. 0 번만 보면 부분 실패 상태를 놓친다.
-	bool allSlotsReady = true;
-	for (std::uint32_t slot = 0; slot < m_outputSlotCount; ++slot)
+	// 호출자는 처리 경로를 직렬화하고 이전 GPU 작업의 완료를 보장한다.
+	if (!m_device || m_outputSlotCount == 0 || m_outputSlotCount > kMaxOutputSlotCount ||
+		m_videoFormatDesc.outputWidth == 0 || m_videoFormatDesc.outputHeight == 0)
 	{
-		if (!m_outputSlots[slot].texture || !m_outputSlots[slot].cudaResource)
-		{
-			allSlotsReady = false;
-			break;
-		}
+		return CheckHResult(E_UNEXPECTED, "CreateOutputResources: state", NvDecErrorCode::DisplayFailed);
 	}
-
-	if (!resizeRequired && allSlotsReady)
-	{
-		return true;
-	}
-
 	ScopedCudaContext cudaContext(*this);
 	if (!cudaContext.IsActive())
 	{
 		return false;
 	}
-
-	if (!DestroyOutputSlots())
+	if (!DestroyOutputResources())
 	{
 		return false;
 	}
-
-	m_outputTextureWidth = m_videoFormatDesc.outputWidth;
-	m_outputTextureHeight = m_videoFormatDesc.outputHeight;
-
-	for (std::uint32_t slot = 0; slot < m_outputSlotCount; ++slot)
+	for (std::uint32_t index = 0; index < m_outputSlotCount; ++index)
 	{
-		D3D11_TEXTURE2D_DESC desc = {};
-		desc.Width = m_videoFormatDesc.outputWidth;
-		desc.Height = m_videoFormatDesc.outputHeight;
-		desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-		desc.MipLevels = 1;
-		desc.ArraySize = 1;
-		desc.SampleDesc.Count = 1;
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-		desc.MiscFlags = m_config.sharedOutputTextureMode
-			? (m_config.sharedOutputKeyedMutex ? D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX : D3D11_RESOURCE_MISC_SHARED)
-			: 0;
-
-		// CreateTexture2D 는 디바이스 호출이라 스레드 세이프하다.
-		HRESULT hr = m_device->CreateTexture2D(&desc, nullptr, m_outputSlots[slot].texture.ReleaseAndGetAddressOf());
-		if (!CheckHResult(hr, "CreateTexture2D", NvDecErrorCode::DisplayFailed))
+		if (!CreateOutputResource(m_outputSlots[index]))
 		{
-			DestroyOutputSlots();
+			// 최초 오류를 보존하며 남은 자원은 종료 시 재시도한다.
+			(void)DestroyOutputResources();
 			return false;
 		}
-
-		if (m_config.sharedOutputTextureMode)
-		{
-			Microsoft::WRL::ComPtr<IDXGIResource> dxgiResource;
-
-			hr = m_outputSlots[slot].texture.As(&dxgiResource);
-			if (!CheckHResult(FAILED(hr) ? hr : (dxgiResource ? S_OK : E_POINTER), "QueryInterface: IDXGIResource", NvDecErrorCode::DisplayFailed))
-			{
-				DestroyOutputSlots();
-				return false;
-			}
-
-			hr = dxgiResource->GetSharedHandle(&m_outputSlots[slot].frame.sharedHandle);
-			if (!CheckHResult(FAILED(hr) ? hr : (m_outputSlots[slot].frame.sharedHandle ? S_OK : E_HANDLE), "GetSharedHandle", NvDecErrorCode::DisplayFailed))
-			{
-				DestroyOutputSlots();
-				return false;
-			}
-		}
-
-		if (m_config.sharedOutputKeyedMutex)
-		{
-			hr = m_outputSlots[slot].texture.As(&m_outputSlots[slot].keyedMutex);
-			if (!CheckHResult(hr, "QueryInterface: IDXGIKeyedMutex", NvDecErrorCode::DisplayFailed))
-			{
-				DestroyOutputSlots();
-				return false;
-			}
-		}
-
-		// CUDA interop 등록은 D3D11 리소스를 만진다. 게이트 안에서 처리한다.
-		// 실패 정리(DestroyOutputSlots)가 스스로 게이트를 잡으므로
-		// 이 범위를 벗어난 뒤에 호출해야 중첩 획득을 피할 수 있다.
-		bool registered = false;
-		{
-			D3D11ImmediateContextGuard contextGuard(m_contextGate);
-			registered = CheckCudaResult(cuGraphicsD3D11RegisterResource(
-				&m_outputSlots[slot].cudaResource,
-				m_outputSlots[slot].texture.Get(),
-				CU_GRAPHICS_REGISTER_FLAGS_NONE));
-		}
-
-		if (!registered)
-		{
-			DestroyOutputSlots();
-			return false;
-		}
-
-		m_outputSlots[slot].frame.texture = m_outputSlots[slot].texture.Get();
-		m_outputSlots[slot].frame.timestamp = 0;
-		m_outputSlots[slot].frame.slot = slot;
 	}
-
+	if (!cudaContext.Close())
+	{
+		return false;
+	}
+	// 전체 자원 준비와 컨텍스트 복원 성공 후 새 풀을 게시한다.
 	++m_outputPoolGeneration;
-
-	for (std::uint32_t slot = 0; slot < m_outputSlotCount; ++slot)
+	for (std::uint32_t index = 0; index < m_outputSlotCount; ++index)
 	{
-		m_outputSlots[slot].frame.poolGeneration = m_outputPoolGeneration;
+		auto& output = m_outputSlots[index];
+		output.frame.texture = output.texture.Get();
+		output.frame.timestamp = 0;
+		output.frame.slot = index;
+		output.frame.poolGeneration = m_outputPoolGeneration;
 	}
-
-	return cudaContext.Close();
+	return true;
 }
 
-bool D3D11NvDecoder_Impl::CreateConversionBuffers()
+bool D3D11NvDecoder_Impl::CreateOutputResource(DecodeOutputSlot& output)
 {
-	// NV12→BGRA 변환 결과를 임시로 보관할 GPU 버퍼를 출력 항목별로 생성한다.
+	// 호출자는 CUDA 컨텍스트를 활성화한다. 부분 실패 정리는 풀 생성자가 담당한다.
+	D3D11_TEXTURE2D_DESC desc = {};
+	desc.Width = m_videoFormatDesc.outputWidth;
+	desc.Height = m_videoFormatDesc.outputHeight;
+	desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	desc.MipLevels = 1;
+	desc.ArraySize = 1;
+	desc.SampleDesc.Count = 1;
+	desc.Usage = D3D11_USAGE_DEFAULT;
+	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+	desc.MiscFlags = m_config.sharedOutputTextureMode
+		? (m_config.sharedOutputKeyedMutex ? D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX : D3D11_RESOURCE_MISC_SHARED)
+		: 0;
 
-	ScopedCudaContext cudaContext(*this);
-	if (!cudaContext.IsActive())
+	// CreateTexture2D 는 디바이스 호출이라 스레드 세이프하다.
+	HRESULT hr = m_device->CreateTexture2D(&desc, nullptr, output.texture.ReleaseAndGetAddressOf());
+	if (!CheckHResult(hr, "CreateTexture2D", NvDecErrorCode::DisplayFailed))
 	{
 		return false;
 	}
 
-	if (!DestroyConversionBuffers())
+	if (m_config.sharedOutputTextureMode)
 	{
-		return false;
-	}
+		Microsoft::WRL::ComPtr<IDXGIResource> dxgiResource;
 
-	for (std::uint32_t slot = 0; slot < m_outputSlotCount; ++slot)
-	{
-		// GPU 내부 메모리 구조에 맞추어 Aligned 된 메모리를 생성하기 위해
-		// cuMemAllocPitch 사용.
-		if (!CheckCudaResult(cuMemAllocPitch(
-			&m_outputSlots[slot].bgraBuffer,
-			&m_outputSlots[slot].bgraPitch,
-			static_cast<std::size_t>(m_videoFormatDesc.outputWidth) * 4,
-			m_videoFormatDesc.outputHeight,
-			16)))
+		hr = output.texture.As(&dxgiResource);
+		if (!CheckHResult(FAILED(hr) ? hr : (dxgiResource ? S_OK : E_POINTER), "QueryInterface: IDXGIResource", NvDecErrorCode::DisplayFailed))
 		{
-			DestroyConversionBuffers();
+			return false;
+		}
+
+		hr = dxgiResource->GetSharedHandle(&output.frame.sharedHandle);
+		if (!CheckHResult(FAILED(hr) ? hr : (output.frame.sharedHandle ? S_OK : E_HANDLE), "GetSharedHandle", NvDecErrorCode::DisplayFailed))
+		{
 			return false;
 		}
 	}
 
-	return cudaContext.Close();
+	if (m_config.sharedOutputKeyedMutex)
+	{
+		hr = output.texture.As(&output.keyedMutex);
+		if (!CheckHResult(hr, "QueryInterface: IDXGIKeyedMutex", NvDecErrorCode::DisplayFailed))
+		{
+			return false;
+		}
+	}
+
+	// CUDA interop 등록은 D3D11 리소스를 만진다. 게이트 안에서 처리한다.
+	// 부분 실패 정리는 이 메서드가 반환된 뒤 풀 생성자가 수행한다.
+	bool registered = false;
+	{
+		D3D11ImmediateContextGuard contextGuard(m_contextGate);
+		registered = CheckCudaResult(cuGraphicsD3D11RegisterResource(
+			&output.cudaResource,
+			output.texture.Get(),
+			CU_GRAPHICS_REGISTER_FLAGS_NONE));
+	}
+
+	if (!registered)
+	{
+		return false;
+	}
+	if (!CheckCudaResult(cuMemAllocPitch(
+		&output.bgraBuffer, &output.bgraPitch,
+		static_cast<std::size_t>(m_videoFormatDesc.outputWidth) * 4,
+		m_videoFormatDesc.outputHeight, 16), "cuMemAllocPitch", NvDecErrorCode::DisplayFailed))
+	{
+		return false;
+	}
+	return true;
 }
 
 // =============================================================================
@@ -1031,7 +993,7 @@ std::int32_t D3D11NvDecoder_Impl::OnVideoSequence(CUVIDEOFORMAT* videoFormat)
 	}
 
 	// Decode 결과를 저장할 출력 버퍼 생성
-	if (!CreateOutputSlots() || !CreateConversionBuffers())
+	if (!CreateOutputResources())
 	{
 		// 부분 생성 자원은 오류 상태 전환 후 Destroy에서 정리한다.
 		return 0;
@@ -1093,7 +1055,7 @@ std::int32_t D3D11NvDecoder_Impl::ReconfigureForVideoFormat(CUVIDEOFORMAT* video
 		return kSequenceFailed;
 	}
 
-	if (!WaitForGpuWork() || !DestroyOutputSlots() || !DestroyConversionBuffers())
+	if (!WaitForGpuWork() || !DestroyOutputResources())
 	{
 		return kSequenceFailed;
 	}
@@ -1128,7 +1090,7 @@ std::int32_t D3D11NvDecoder_Impl::ReconfigureForVideoFormat(CUVIDEOFORMAT* video
 
 	m_videoFormatDesc = updated;
 
-	if (!CreateOutputSlots() || !CreateConversionBuffers())
+	if (!CreateOutputResources())
 	{
 		return kSequenceFailed;
 	}
@@ -1419,60 +1381,66 @@ bool D3D11NvDecoder_Impl::WaitForGpuWork()
 	return completed && restored;
 }
 
-bool D3D11NvDecoder_Impl::DestroyOutputSlots()
+bool D3D11NvDecoder_Impl::DestroyOutputResource(DecodeOutputSlot& output)
 {
-	// 호출자는 처리 경로를 직렬화하고 CUDA 컨텍스트를 활성화한다.
-	WaitForFrameReturns();
-
-	D3D11ImmediateContextGuard contextGuard(m_contextGate);
-	
+	// 호출자는 GPU 완료, 외부 참조 반납과 CUDA 컨텍스트 활성화를 보장한다.
 	bool succeeded = true;
-	for (std::uint32_t index = 0; index < kMaxOutputSlotCount; ++index)
+	bool textureReleased = true;
 	{
-		auto& output = m_outputSlots[index];
+		D3D11ImmediateContextGuard contextGuard(m_contextGate);
 		if (output.cudaResource)
 		{
-			if (!CheckCudaResult(cuGraphicsUnregisterResource(output.cudaResource), "cuGraphicsUnregisterResource"))
+			textureReleased = CheckCudaResult(cuGraphicsUnregisterResource(output.cudaResource), "cuGraphicsUnregisterResource");
+			if (textureReleased)
 			{
-				// CUDA 등록이 남은 텍스처는 먼저 해제하지 않는다.
-				succeeded = false;
-
-				continue;
+				output.cudaResource = nullptr;
 			}
-			output.cudaResource = nullptr;
+			else
+			{
+				succeeded = false;
+			}
 		}
-
-		output.frame = {};
-		output.frame.slot = index;
-		output.keyedMutex.Reset();
-		output.texture.Reset();
+		if (textureReleased)
+		{
+			// CUDA 등록이 해제된 텍스처만 COM 참조를 반납한다.
+			output.frame = {};
+			output.keyedMutex.Reset();
+			output.texture.Reset();
+		}
 	}
-
-	m_writeSequence = 0;
-	m_readSequence = 0;
-
+	// GPU 작업이 끝났으므로 변환 버퍼는 독립적으로 해제한다.
+	if (output.bgraBuffer)
+	{
+		if (CheckCudaResult(cuMemFree(output.bgraBuffer), "cuMemFree"))
+		{
+			output.bgraBuffer = 0;
+		}
+		else
+		{
+			succeeded = false;
+		}
+	}
+	if (!output.bgraBuffer)
+	{
+		output.bgraPitch = 0;
+	}
 	return succeeded;
 }
 
-bool D3D11NvDecoder_Impl::DestroyConversionBuffers()
+bool D3D11NvDecoder_Impl::DestroyOutputResources()
 {
-	// GPU 작업 완료 후 변환용 버퍼를 해제한다.
+	// 호출자는 처리 직렬화, GPU 완료와 CUDA 컨텍스트 활성화를 보장한다.
+	WaitForFrameReturns();
 	bool succeeded = true;
 	for (auto& output : m_outputSlots)
 	{
-		if (output.bgraBuffer)
+		if (!DestroyOutputResource(output))
 		{
-			if (!CheckCudaResult(cuMemFree(output.bgraBuffer), "cuMemFree"))
-			{
-				succeeded = false;
-
-				continue;
-			}
-			output.bgraBuffer = 0;
+			succeeded = false;
 		}
-		output.bgraPitch = 0;
 	}
-
+	m_writeSequence = 0;
+	m_readSequence = 0;
 	return succeeded;
 }
 
@@ -1501,8 +1469,7 @@ bool D3D11NvDecoder_Impl::DestroyCudaResources()
 		}
 
 		// GPU 작업 완료 후 독립적인 자원은 각각 해제를 시도한다.
-		const bool outputsReleased = DestroyOutputSlots();
-		const bool buffersReleased = DestroyConversionBuffers();
+		const bool outputsReleased = DestroyOutputResources();
 		bool decoderReleased = true;
 		if (m_decoderHandle)
 		{
@@ -1513,7 +1480,7 @@ bool D3D11NvDecoder_Impl::DestroyCudaResources()
 			}
 		}
 
-		if (!outputsReleased || !buffersReleased || !decoderReleased)
+		if (!outputsReleased || !decoderReleased)
 		{
 			return false;
 		}
@@ -1564,8 +1531,6 @@ void D3D11NvDecoder_Impl::ResetSessionState()
 	m_currentVideoFormat = {};
 	m_writeSequence = 0;
 	m_readSequence = 0;
-	m_outputTextureWidth = 0;
-	m_outputTextureHeight = 0;
 	m_outputSlotCount = 0;
 	m_cudaDevice = 0;
 	m_device.Reset();

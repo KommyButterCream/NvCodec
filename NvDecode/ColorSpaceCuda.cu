@@ -2,7 +2,8 @@
 #include <device_launch_parameters.h>
 
 #include <cstddef> // for std::size_t
-#include <cstdint> // for std::int32_t, std::uint8_t, std::uint32_t
+#include <cstdint> // for std::int32_t, std::uint8_t, std::uint32_t, std::uintptr_t
+#include <limits> // for std::numeric_limits
 
 namespace
 {
@@ -70,31 +71,41 @@ cudaError_t LaunchConvertNV12ToBGRA(
     std::size_t srcPitch,
     uchar4* destination,
     std::size_t destinationPitch,
-    cudaStream_t stream)
+    cudaStream_t stream) noexcept
 {
-    // NV12 샘플 단위와 행 간격을 검사한다.
+    // 명시적 스트림, NV12 샘플 단위와 출력 행 정렬을 검사한다.
     if (!srcY ||
         !srcUV || 
         !destination ||
+        !stream ||
         width == 0 ||
         height == 0 ||
         (width % 2U) != 0 ||
         (height % 2U) != 0 ||
         srcPitch < width ||
-        destinationPitch / sizeof(uchar4) < width)
+        destinationPitch / sizeof(uchar4) < width ||
+        (reinterpret_cast<std::uintptr_t>(destination) % alignof(uchar4)) != 0 ||
+        (destinationPitch % alignof(uchar4)) != 0)
     {
         return cudaErrorInvalidValue;
     }
 
-    const cudaError_t previousError = cudaGetLastError();
-    if (previousError != cudaSuccess)
+    // 실제 할당 크기는 호출자가 보장하고 여기서는 주소 계산의 오버플로를 차단한다.
+    constexpr std::size_t maxSize = (std::numeric_limits<std::size_t>::max)();
+    if (srcPitch > maxSize / height || destinationPitch > maxSize / height)
     {
-        return previousError;
+        return cudaErrorInvalidValue;
     }
 
-    constexpr unsigned int blockSide = 16;
-    const unsigned int gridWidth = (static_cast<unsigned int>(width) - 1) / blockSide + 1;
-    const unsigned int gridHeight = (static_cast<unsigned int>(height) - 1) / blockSide + 1;
+    constexpr std::uint32_t blockSide = 16;
+    const std::uint32_t gridWidth = (width - 1U) / blockSide + 1U;
+    const std::uint32_t gridHeight = (height - 1U) / blockSide + 1U;
+
+    // 현재 지원하는 CUDA 장치의 2차원 grid 범위 안에서 실행한다.
+    if (gridWidth > 2147483647U || gridHeight > 65535U)
+    {
+        return cudaErrorInvalidConfiguration;
+    }
 
     const dim3 block(blockSide, blockSide);
     const dim3 grid(gridWidth, gridHeight);

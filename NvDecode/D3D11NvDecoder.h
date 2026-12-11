@@ -131,10 +131,11 @@ public:
 	// userData는 처리 종료까지 유지하며, 수명 제어와 콜백 등록은 호스트가 직렬화한다.
 	D3D11_NVIDIA_DECODER_API void SetFrameCallback(FrameCallback callback, void* userData);
 
-	// 프레임을 유실하거나 파이프라인이 정지했을 때 통지받는다.
-	// 위 등록 규약을 따른다. 처리 호출 스레드에서 실행되므로 블로킹 작업을 피한다.
-	// 오류 콜백에서는 상세 오류 조회 또는 알림 전달만 수행한다.
-	// Parse/AcquireFrame/GetSharedOutputPool/Stop/Destroy로 재진입하지 않는다.
+	// 처리 실패나 출력 부족·소비 지연을 내부 잠금 해제 후 호출 스레드에서 통지한다.
+	// 전달 전까지 반복된 출력 부족 알림은 합칠 수 있으므로 콜백 횟수는 손실 프레임 수가 아니다.
+	// 콜백에서는 상세 오류 조회 또는 다른 스레드로 알림 전달만 수행한다.
+	// 예외 전파와 Parse/AcquireFrame/GetSharedOutputPool/Stop/Destroy 재진입은 하지 않는다.
+	// 콜백 등록과 객체 수명 제어는 호스트가 직렬화한다.
 	D3D11_NVIDIA_DECODER_API void SetErrorCallback(ErrorCallback callback, void* userData);
 
 	// =====================================================================

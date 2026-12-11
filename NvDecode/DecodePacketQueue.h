@@ -9,15 +9,7 @@
 
 #include "NvDecTypes.h"
 
-#ifndef D3D11_NVIDIA_DECODER_API
-#ifdef BUILD_D3D11_NVIDIA_CODEC_DLL
-#define D3D11_NVIDIA_DECODER_API __declspec(dllexport)
-#else
-#define D3D11_NVIDIA_DECODER_API __declspec(dllimport)
-#endif
-#endif
-
-// 패킷 개수는 고정하고 각 입력 버퍼는 필요할 때 확장하는 FIFO다.
+// 외부에서 받은 압축 데이터를 복사해 보관하고, 디코딩 스레드에 순서대로 전달하는 입력 FIFO
 // 생산자는 여러 개일 수 있지만 소비자는 하나만 사용한다.
 class DecodePacketQueue
 {
@@ -26,15 +18,14 @@ public:
 
 	struct DecodePacketItem
 	{
-		// 확보한 저장 공간은 반납해도 유지하며, 유효 데이터 길이는 size로 구분한다.
-		std::vector<std::uint8_t> data;
-		std::size_t size = 0;
-		std::uint64_t timestamp = 0;
+		std::vector<std::uint8_t> data;	// 확보된 저장 공간
+		std::size_t size = 0;			// 실제 유효 데이터 길이
+		std::uint64_t timestamp = 0;	// 디코딩 결과와 원본 프레임을 연결하는 시간 정보
 	};
 
 public:
 	DecodePacketQueue() = default;
-	D3D11_NVIDIA_DECODER_API ~DecodePacketQueue();
+	~DecodePacketQueue();
 
 	DecodePacketQueue(const DecodePacketQueue&) = delete;
 	DecodePacketQueue& operator=(const DecodePacketQueue&) = delete;
@@ -44,25 +35,25 @@ public:
 public:
 	// 초기화·재초기화·소멸은 큐에 접근하는 모든 스레드가 멈춘 상태에서 수행한다.
 	// 재초기화 전에는 Shutdown과 획득한 패킷의 반납을 완료해야 한다.
-	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool Initialize(std::size_t packetCount, std::size_t initialPacketCapacity, std::size_t maxPacketSize);
+	[[nodiscard]] bool Initialize(std::size_t packetCount, std::size_t initialPacketCapacity, std::size_t maxPacketSize);
 
 	// 성공하면 원본 데이터는 즉시 재사용할 수 있다.
 	// 포화·종료·잘못된 입력·상한 초과·할당 실패이면 기존 패킷을 유지하고 false를 반환한다.
-	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool EnqueuePacket(const InputPacket& packet);
+	[[nodiscard]] bool EnqueuePacket(const InputPacket& packet);
 
 	// 패킷이 들어오거나 큐가 닫힐 때까지 기다린다.
 	// 반환 포인터는 ReleaseReadPacket 전까지만 유효하다.
-	[[nodiscard]] D3D11_NVIDIA_DECODER_API DecodePacketItem* AcquireReadPacket();
+	[[nodiscard]] DecodePacketItem* AcquireReadPacket();
 
 	// 현재 소비자가 처리 중인 패킷을 반납한다.
-	D3D11_NVIDIA_DECODER_API void ReleaseReadPacket();
+	void ReleaseReadPacket();
 
 	// 새로운 입력·획득을 중단하고 대기 중인 소비자를 깨운다.
 	// 이미 획득한 패킷의 메모리는 반납 전까지 유지한다.
-	D3D11_NVIDIA_DECODER_API void Shutdown();
+	void Shutdown();
 
 	// nullptr 획득이 종료 때문인지 잘못된 중복 획득 때문인지 구분한다.
-	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool IsRunning() const;
+	[[nodiscard]] bool IsRunning() const;
 
 private:
 	std::size_t m_packetCount = 0;

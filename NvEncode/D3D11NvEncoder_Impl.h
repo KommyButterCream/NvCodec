@@ -85,7 +85,7 @@ private:
 	friend class EncodeThread;
 
 	static constexpr std::uint32_t kMinEncodeBufferCount = 2U;
-	
+
 	struct PendingFrame
 	{
 		std::uint64_t frameId = 0;
@@ -230,7 +230,7 @@ private:
 
 	// 호스트 수명 주기 호출은 직렬화하며, 입력 제출은 Stop 전에 모두 종료한다.
 	// 시작 시도부터 Destroy까지 유지하여 재시작과 콜백 변경을 차단한다.
-	bool m_inputSessionStarted = false;
+	bool m_sessionStarted = false;
 	NvEncFrameReleaseCallback m_frameReleaseCallback = nullptr;
 	void* m_frameReleaseUserData = nullptr;
 

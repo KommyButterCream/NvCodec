@@ -152,8 +152,8 @@ public:
 		const std::uint8_t* data,
 		std::uint32_t size,
 		std::uint64_t timestamp = 0,
-		bool endOfPicture = true, 
-		bool endOfStream = false, 
+		bool endOfPicture = true,
+		bool endOfStream = false,
 		bool discontinuity = false);
 
 	// =====================================================================

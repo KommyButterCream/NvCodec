@@ -76,7 +76,7 @@ void DecodeThread::Run()
 			packet->data.data(),
 			static_cast<std::uint32_t>(packet->size),
 			packet->timestamp,
-			true, 
+			true,
 			false,
 			false);
 

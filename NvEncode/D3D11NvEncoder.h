@@ -126,7 +126,7 @@ public:
 
 	// 다음 제출 프레임을 IDR로 요청한다.
 	D3D11_NVIDIA_ENCODER_API void RequestKeyFrame() noexcept;
-	
+
 	// NVENC에 제출된 pending 프레임이 없어질 때까지 기다린다. 입력 큐와 출력 콜백은 제외한다.
 	// true는 확인 시점의 pending이 0이라는 뜻이며, 새 입력 접수를 차단하지 않는다.
 	// 시간 초과 또는 Faulted이면 false다. 이 함수 자체는 시간 초과로 Faulted를 만들지 않는다.

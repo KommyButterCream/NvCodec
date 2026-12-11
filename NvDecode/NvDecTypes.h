@@ -11,7 +11,7 @@
 enum class NvDecErrorCode : std::uint32_t
 {
 	None = 0,
-	OutputPoolExhausted, // 출력 슬롯 또는 공유 텍스처 접근권을 확보하지 못함
+	OutputUnavailable, // 출력 슬롯 또는 공유 텍스처 접근권을 확보하지 못함
 	OutputNotConsumed,  // 소비자가 가져가지 않은 오래된 출력을 건너뜀
 	ParseFailed,        // 비트스트림 파싱 실패
 	DecodeFailed,       // 지원하지 않는 입력 또는 디코더 생성·디코딩 실패

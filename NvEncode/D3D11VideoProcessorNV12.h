@@ -23,10 +23,10 @@ public:
 	D3D11VideoProcessorNV12();
 	~D3D11VideoProcessorNV12();
 
-    D3D11VideoProcessorNV12(const D3D11VideoProcessorNV12&) = delete;
-    D3D11VideoProcessorNV12& operator=(const D3D11VideoProcessorNV12&) = delete;
-    D3D11VideoProcessorNV12(D3D11VideoProcessorNV12&&) = delete;
-    D3D11VideoProcessorNV12& operator=(D3D11VideoProcessorNV12&&) = delete;
+	D3D11VideoProcessorNV12(const D3D11VideoProcessorNV12&) = delete;
+	D3D11VideoProcessorNV12& operator=(const D3D11VideoProcessorNV12&) = delete;
+	D3D11VideoProcessorNV12(D3D11VideoProcessorNV12&&) = delete;
+	D3D11VideoProcessorNV12& operator=(D3D11VideoProcessorNV12&&) = delete;
 
 	// 주의 : 호출자가 contextGate 를 이미 획득한 상태로 호출해야 한다.
 	HRESULT Initialize(

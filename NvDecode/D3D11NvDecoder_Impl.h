@@ -53,7 +53,7 @@ public:
 		ID3D11Device* device,
 		const NvDecConfig& config,
 		ID3D11ImmediateContextGate* contextGate);
-	void Destroy();
+	bool Destroy();
 
 	// =====================================================================
 	// 디코드 스레드 제어
@@ -156,6 +156,10 @@ private:
 	bool WaitForGpuWork();
 	bool DestroyOutputSlots();
 	bool DestroyConversionBuffers();
+	bool DestroyCudaResources();
+
+	// 모든 자원 해제 후 세션 상태를 초기화한다.
+	void ResetSessionState();
 
 	// 오류 기록
 	void ClearError();

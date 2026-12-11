@@ -156,8 +156,7 @@ bool D3D11NvDecoder_Impl::Initialize(
 	m_readSequence = 0;
 	m_faulted.store(false);
 
-	// 디코더 생성을 위한 Cuda Driver 초기화, Context 생성/획득,
-	// NVDEC 사용을 위한 ctxLock / Stream / Event / Parser 리소스 생성
+	// CUDA 컨텍스트와 NVDEC 처리에 필요한 자원을 준비한다.
 	if (!CreateCudaResources())
 	{
 		CheckHResult(E_FAIL, "CreateCudaResources");
@@ -217,21 +216,6 @@ void D3D11NvDecoder_Impl::Destroy()
 					return;
 				}
 				m_decoderHandle = nullptr;
-			}
-
-			for (auto& output : m_outputSlots)
-			{
-				if (!output.decodeCompleteEvent)
-				{
-					continue;
-				}
-
-				if (!CheckCudaResult(cuEventDestroy(output.decodeCompleteEvent), "cuEventDestroy"))
-				{
-					return;
-				}
-
-				output.decodeCompleteEvent = nullptr;
 			}
 
 			if (m_cudaStream)
@@ -424,7 +408,7 @@ bool D3D11NvDecoder_Impl::Parse(
 
 D3D11NvDecoder_Impl::Frame* D3D11NvDecoder_Impl::AcquireFrame()
 {
-	// 슬롯 선택부터 참조 확보까지 생산자와 직렬화한다.
+	// 게시된 출력은 GPU 작업이 완료된 상태다. 여기서는 참조만 확보한다.
 	std::unique_lock<std::mutex> processingLock(m_processingMutex);
 	if (IsFaulted() || m_outputSlotCount == 0 || m_readSequence == m_writeSequence)
 	{
@@ -458,36 +442,6 @@ D3D11NvDecoder_Impl::Frame* D3D11NvDecoder_Impl::AcquireFrame()
 		processingLock.unlock();
 		EnterFaultedState(NvDecErrorCode::DisplayFailed, E_UNEXPECTED, "AcquireFrame: referenced slot");
 		
-		return nullptr;
-	}
-
-	bool ready = false;
-	{
-		ScopedCudaContext cudaContext(*this);
-		if (cudaContext.IsActive())
-		{
-			if (!output.decodeCompleteEvent)
-			{
-				CheckHResult(E_UNEXPECTED, "AcquireFrame: completion event", NvDecErrorCode::DisplayFailed);
-			}
-			else
-			{
-				ready = CheckCudaResult(cuEventSynchronize(output.decodeCompleteEvent),
-					"cuEventSynchronize", NvDecErrorCode::DisplayFailed);
-			}
-		}
-		
-		if (!cudaContext.Close())
-		{
-			ready = false;
-		}
-	}
-
-	if (!ready)
-	{
-		ReleaseFrame(&output.frame);
-		processingLock.unlock();
-		EnterFaultedState(NvDecErrorCode::DisplayFailed);
 		return nullptr;
 	}
 
@@ -645,8 +599,7 @@ NvDecErrorInfo D3D11NvDecoder_Impl::GetLastErrorInfo() const
 
 bool D3D11NvDecoder_Impl::CreateCudaResources()
 {
-	// 디코딩에 필요한 CUDA / NVDEC 자원을 한 번에 만든다 — driver 초기화,
-	// context 획득, ctxLock, stream, 슬롯별 완료 이벤트, 그리고 파서까지.
+	// CUDA 디바이스와 컨텍스트를 확보하고 NVDEC 잠금, 스트림, 파서를 생성한다.
 
 	// Cuda Driver API 사용 전에 cuInit 호출 필수
 	if (!CheckCudaResult(cuInit(0)))
@@ -699,21 +652,6 @@ bool D3D11NvDecoder_Impl::CreateCudaResources()
 
 		// 비동기 처리를 위한 Cuda Stream 생성
 		if (!CheckCudaResult(cuStreamCreate(&m_cudaStream, CU_STREAM_NON_BLOCKING)))
-		{
-			break;
-		}
-
-		// Decode 완료 처리를 송수신 하기 위한 Cuda Event 생성
-		// Cuda 명령어 사이에 Event 를 넣어서 정확한 시점에 이벤트 동기화를 수행
-		for (std::uint32_t slot = 0; slot < m_outputSlotCount; ++slot)
-		{
-			if (!CheckCudaResult(cuEventCreate(&m_outputSlots[slot].decodeCompleteEvent, CU_EVENT_DISABLE_TIMING)))
-			{
-				break;
-			}
-		}
-
-		if (!m_outputSlots[m_outputSlotCount - 1].decodeCompleteEvent)
 		{
 			break;
 		}
@@ -1415,6 +1353,7 @@ std::int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayI
 		return 1;
 	}
 
+	// GPU 작업 완료와 입력·접근권 반납에 성공한 출력만 게시한다.
 	output.frame.timestamp = displayInfo->timestamp;
 	++m_writeSequence;
 
@@ -1431,8 +1370,7 @@ bool D3D11NvDecoder_Impl::CopyDecodedFrameToOutput(
 
 	if (!decodedFrame ||
 		!output.cudaResource ||
-		!output.bgraBuffer || 
-		!output.decodeCompleteEvent)
+		!output.bgraBuffer)
 	{
 		return CheckHResult(E_UNEXPECTED, "CopyDecodedFrameToOutput: resources", NvDecErrorCode::DisplayFailed);
 	}
@@ -1488,16 +1426,9 @@ bool D3D11NvDecoder_Impl::CopyDecodedFrameToOutput(
 		succeeded = false;
 	}
 
-	if (succeeded)
-	{
-		if (!CheckCudaResult(cuEventRecord(output.decodeCompleteEvent, m_cudaStream),
-			"cuEventRecord", NvDecErrorCode::DisplayFailed))
-		{
-			succeeded = false;
-		}
-	}
 
-	// NVDEC 입력 프레임을 돌려주기 전에 커널의 읽기 완료를 확인한다.
+	// 입력 반납과 출력 게시 전에 GPU 완료를 확인한다.
+	// 앞선 처리가 실패했어도 이미 제출된 작업이 있을 수 있으므로 대기한다.
 	if (!CheckCudaResult(cuStreamSynchronize(m_cudaStream), "cuStreamSynchronize", NvDecErrorCode::DisplayFailed))
 	{
 		succeeded = false;
@@ -1542,7 +1473,7 @@ void D3D11NvDecoder_Impl::WaitForFrameReturns()
 
 bool D3D11NvDecoder_Impl::WaitForGpuWork()
 {
-	// 이벤트 기록 전에 실패한 작업까지 같은 stream에서 기다린다.
+	// 오류 발생 전에 제출된 작업까지 같은 스트림에서 완료를 기다린다.
 	if (!m_cudaStream)
 	{
 		return true;

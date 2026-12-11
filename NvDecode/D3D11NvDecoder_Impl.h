@@ -118,7 +118,6 @@ private:
 		Microsoft::WRL::ComPtr<ID3D11Texture2D> texture; // BGRA 출력 텍스처 소유
 		Microsoft::WRL::ComPtr<IDXGIKeyedMutex> keyedMutex; // 공유 텍스처 접근권 동기화
 		CUgraphicsResource cudaResource = nullptr; // 텍스처의 CUDA interop 등록
-		CUevent decodeCompleteEvent = nullptr; // 변환·복사 완료 이벤트
 		CUdeviceptr bgraBuffer = 0; // BGRA 변환 결과 저장 메모리
 		std::size_t bgraPitch = 0; // 해당 버퍼의 실제 행 간격
 		Frame frame = {}; // 텍스처를 빌려주는 프레임 정보

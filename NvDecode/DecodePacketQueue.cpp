@@ -1,14 +1,17 @@
 ﻿#include "pch.h"
 #include "DecodePacketQueue.h"
 
-#include <cstddef> // for std::size_t
-#include <cstdint> // for std::uint8_t, std::uint32_t
-#include <cstring> // for std::memcpy
-#include <limits>  // for std::numeric_limits
-#include <memory>  // for std::make_unique
-#include <mutex>   // for std::lock_guard, std::unique_lock, std::mutex
-#include <new>     // for std::bad_alloc
-#include <utility> // for std::move
+#include <algorithm> // for std::max
+#include <cstddef>   // for std::size_t
+#include <cstdint>   // for std::uint8_t, std::uint32_t
+#include <cstring>   // for std::memcpy
+#include <limits>    // for std::numeric_limits
+#include <memory>    // for std::make_unique
+#include <mutex>     // for std::lock_guard, std::unique_lock, std::mutex
+#include <new>       // for std::bad_alloc
+#include <stdexcept> // for std::length_error
+#include <utility>   // for std::move
+#include <vector>    // for std::vector
 
 DecodePacketQueue::~DecodePacketQueue()
 {
@@ -16,21 +19,21 @@ DecodePacketQueue::~DecodePacketQueue()
     Shutdown();
 }
 
-bool DecodePacketQueue::Initialize(std::size_t packetCount, std::size_t bufferSize)
+bool DecodePacketQueue::Initialize(std::size_t packetCount, std::size_t initialPacketCapacity, std::size_t maxPacketSize)
 {
     // 크기 검사 후 임시 자원을 만들고, 모두 성공하면 소유권을 넘긴다.
-    if (packetCount == 0 || bufferSize == 0)
+    if (packetCount == 0 || initialPacketCapacity == 0 || initialPacketCapacity > maxPacketSize)
     {
         return false;
     }
 
     // 디코더 Parse의 크기 인자로 안전하게 전달할 수 있어야 한다.
-    if (bufferSize > (std::numeric_limits<std::uint32_t>::max)())
+    if (maxPacketSize > (std::numeric_limits<std::uint32_t>::max)())
     {
         return false;
     }
 
-    if (packetCount > (std::numeric_limits<std::size_t>::max)() / bufferSize)
+    if (packetCount > (std::numeric_limits<std::size_t>::max)() / maxPacketSize)
     {
         return false;
     }
@@ -44,26 +47,26 @@ bool DecodePacketQueue::Initialize(std::size_t packetCount, std::size_t bufferSi
 
     try
     {
-        const std::size_t totalSize = packetCount * bufferSize;
-
-        auto buffers = std::make_unique<std::uint8_t[]>(totalSize);
         auto items = std::make_unique<DecodePacketItem[]>(packetCount);
 
         for (std::size_t index = 0; index < packetCount; ++index)
         {
-            items[index].data = buffers.get() + index * bufferSize;
+            items[index].data.resize(initialPacketCapacity);
         }
 
-        m_buffers = std::move(buffers);
         m_items = std::move(items);
     }
     catch (const std::bad_alloc&)
     {
         return false;
     }
+    catch (const std::length_error&)
+    {
+        return false;
+    }
 
     m_packetCount = packetCount;
-    m_bufferSize = bufferSize;
+    m_maxPacketSize = maxPacketSize;
     m_writePos = 0;
     m_readPos = 0;
     m_queuedCount = 0;
@@ -84,7 +87,7 @@ bool DecodePacketQueue::EnqueuePacket(const InputPacket& packet)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
 
-        if (!m_running || packet.size > m_bufferSize)
+        if (!m_running || packet.size > m_maxPacketSize)
         {
             return false;
         }
@@ -98,7 +101,31 @@ bool DecodePacketQueue::EnqueuePacket(const InputPacket& packet)
 
         DecodePacketItem& item = m_items[m_writePos];
 
-        std::memcpy(item.data, packet.data, packet.size);
+        // 소비자가 보유한 항목에는 접근하지 않는다. 확장 실패 시 큐 순서도 유지한다.
+        if (packet.size > item.data.size())
+        {
+            const std::size_t currentSize = item.data.size();
+            const std::size_t doubledSize = currentSize > m_maxPacketSize / 2
+                ? m_maxPacketSize : currentSize * 2;
+            const std::size_t newSize = (std::max)(packet.size, doubledSize);
+
+            try
+            {
+                // 이전 패킷을 복사하지 않고 새 저장 공간으로 교체한다.
+                std::vector<std::uint8_t> buffer(newSize);
+                item.data.swap(buffer);
+            }
+            catch (const std::bad_alloc&)
+            {
+                return false;
+            }
+            catch (const std::length_error&)
+            {
+                return false;
+            }
+        }
+
+        std::memcpy(item.data.data(), packet.data, packet.size);
         item.size = packet.size;
         item.timestamp = packet.timestamp;
 
@@ -155,6 +182,7 @@ void DecodePacketQueue::ReleaseReadPacket()
     }
 
     DecodePacketItem& item = m_items[m_readPos];
+    // vector를 축소하지 않아 같은 크기의 후속 패킷은 재할당 없이 받는다.
     item.size = 0;
     item.timestamp = 0;
 

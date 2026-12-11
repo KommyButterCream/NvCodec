@@ -4,6 +4,10 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <Windows.h>
+#include <wrl/client.h>
+#include <cuda_runtime_api.h>
+#include <d3d11.h>
+#include <dxgi.h>
 
 #include "../Nvidia Video Codec SDK/include/NvDecoder/nvcuvid.h"
 #include "../Nvidia Video Codec SDK/include/NvDecoder/cuviddec.h"
@@ -17,11 +21,6 @@
 #include <array> // for std::array
 #include <cstddef> // for std::size_t
 #include <memory> // for std::unique_ptr
-#include <cuda_runtime_api.h>
-#include <d3d11.h>
-#include <dxgi.h>
-#include <wrl/client.h>
-
 #include <mutex> // for std::mutex
 #include <source_location> // for std::source_location
 
@@ -131,7 +130,7 @@ private:
 	bool CreateCudaResources();
 	bool CreateCudaContext();
 	bool CreateParser();
-	bool CreateInputQueue(std::size_t depth, std::size_t bufferSize);
+	bool CreateInputQueue(std::size_t depth, std::size_t initialPacketCapacity, std::size_t maxPacketSize);
 
 	// 출력 자원 생성
 	bool CreateOutputResources();

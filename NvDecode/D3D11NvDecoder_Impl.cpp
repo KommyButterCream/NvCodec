@@ -177,17 +177,9 @@ private:
 	bool m_videoLockHeld = false; // 획득한 NVDEC 컨텍스트 잠금
 };
 
-// =============================================================================
-// 생성 / 소멸
-// =============================================================================
-
 D3D11NvDecoder_Impl::D3D11NvDecoder_Impl() = default;
 
 D3D11NvDecoder_Impl::~D3D11NvDecoder_Impl() = default;
-
-// =============================================================================
-// 공개 API
-// =============================================================================
 
 bool D3D11NvDecoder_Impl::Initialize(
 	ID3D11Device* device,
@@ -235,6 +227,11 @@ bool D3D11NvDecoder_Impl::Initialize(
 		return CheckHResult(E_INVALIDARG, "Initialize: maxPacketSize");
 	}
 
+	if (config.initialPacketCapacity == 0 || config.initialPacketCapacity > config.maxPacketSize)
+	{
+		return CheckHResult(E_INVALIDARG, "Initialize: initialPacketCapacity");
+	}
+
 	if (config.inputQueueDepth > (std::numeric_limits<std::size_t>::max)() / config.maxPacketSize)
 	{
 		return CheckHResult(E_INVALIDARG, "Initialize: input queue allocation size");
@@ -269,7 +266,7 @@ bool D3D11NvDecoder_Impl::Initialize(
 	}
 
 	// 유입 큐. 소비자가 디코드 스레드 하나뿐이라 여기서 만들어 소유한다.
-	if (!CreateInputQueue(config.inputQueueDepth, config.maxPacketSize))
+	if (!CreateInputQueue(config.inputQueueDepth, config.initialPacketCapacity, config.maxPacketSize))
 	{
 		CheckHResult(E_FAIL, "CreateInputQueue");
 		Destroy();
@@ -645,10 +642,6 @@ NvDecErrorInfo D3D11NvDecoder_Impl::GetLastErrorInfo() const
 	return m_lastErrorInfo;
 }
 
-// =============================================================================
-// 초기화
-// =============================================================================
-
 bool D3D11NvDecoder_Impl::CreateCudaResources()
 {
 	// 컨텍스트 확보 후 잠금, 스트림, 파서를 순서대로 준비한다.
@@ -731,13 +724,13 @@ bool D3D11NvDecoder_Impl::CreateParser()
 	return true;
 }
 
-bool D3D11NvDecoder_Impl::CreateInputQueue(std::size_t depth, std::size_t bufferSize)
+bool D3D11NvDecoder_Impl::CreateInputQueue(std::size_t depth, std::size_t initialPacketCapacity, std::size_t maxPacketSize)
 {
 	// 초기화에 성공한 큐만 멤버로 넘긴다.
 	try
 	{
 		auto queue = std::make_unique<DecodePacketQueue>();
-		if (!queue->Initialize(depth, bufferSize))
+		if (!queue->Initialize(depth, initialPacketCapacity, maxPacketSize))
 		{
 			return CheckHResult(E_FAIL, "Initialize DecodePacketQueue");
 		}
@@ -751,10 +744,6 @@ bool D3D11NvDecoder_Impl::CreateInputQueue(std::size_t depth, std::size_t buffer
 		return CheckHResult(E_OUTOFMEMORY, "Create DecodePacketQueue");
 	}
 }
-
-// =============================================================================
-// 출력 자원 생성
-// =============================================================================
 
 bool D3D11NvDecoder_Impl::CreateOutputResources()
 {
@@ -864,10 +853,6 @@ bool D3D11NvDecoder_Impl::CreateOutputResource(DecodeOutputSlot& output)
 	return true;
 }
 
-// =============================================================================
-// NVDEC 콜백 진입점
-// =============================================================================
-
 std::int32_t CUDAAPI D3D11NvDecoder_Impl::VideoSequenceCallback(void* userData, CUVIDEOFORMAT* format)
 {
 	// 시퀀스 처리 실패를 세션 오류와 파서 실패로 전달한다.
@@ -930,10 +915,6 @@ std::int32_t CUDAAPI D3D11NvDecoder_Impl::PictureDisplayCallback(void* userData,
 
 	return 1;
 }
-
-// =============================================================================
-// 스트림 설정과 디코딩
-// =============================================================================
 
 std::int32_t D3D11NvDecoder_Impl::OnVideoSequence(CUVIDEOFORMAT* format)
 {
@@ -1245,10 +1226,6 @@ std::int32_t D3D11NvDecoder_Impl::OnPictureDecode(CUVIDPICPARAMS* pictureParams)
 	return decoded && restored ? 1 : 0;
 }
 
-// =============================================================================
-// 출력 프레임 생성
-// =============================================================================
-
 std::int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo)
 {
 	// 출력 선택 → 입력 매핑 → 변환·복사 → 반납 → 게시 순서로 처리한다.
@@ -1418,10 +1395,6 @@ void D3D11NvDecoder_Impl::WaitForFrameReturns()
 		return true;
 	});
 }
-
-// =============================================================================
-// GPU 완료 대기와 자원 해제
-// =============================================================================
 
 bool D3D11NvDecoder_Impl::WaitForGpuWork()
 {
@@ -1599,10 +1572,6 @@ void D3D11NvDecoder_Impl::ResetSessionState()
 	m_contextGate = nullptr;
 }
 
-// =============================================================================
-// 오류 기록
-// =============================================================================
-
 void D3D11NvDecoder_Impl::ClearError()
 {
 	// 최초 오류와 이전 세션의 미전달 알림을 초기화한다.
@@ -1733,10 +1702,6 @@ void D3D11NvDecoder_Impl::EnterFaultedState(
 	}
 
 }
-
-// =============================================================================
-// 사용자 콜백 통지
-// =============================================================================
 
 void D3D11NvDecoder_Impl::DeferOutputPoolExhausted()
 {

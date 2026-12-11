@@ -118,8 +118,9 @@ public:
 	D3D11_NVIDIA_DECODER_API void StopDecodeThread();
 
 	// 압축 패킷을 FIFO에 복사한다. 성공하면 원본 데이터는 즉시 재사용할 수 있다.
-	// 포화·종료·잘못된 입력이면 기존 패킷을 유지하고 false를 반환한다.
-	// 실패한 패킷은 순서대로 재시도하거나 세션을 중단한다.
+	// 포화·종료·잘못된 입력·크기 상한 초과·할당 실패이면 기존 패킷을 유지하고 false를 반환한다.
+	// 포화 시 실패한 패킷은 순서대로 재시도한다. 상한 초과는 설정 변경 후 세션을 재시작한다.
+	// 초기 용량을 초과한 버퍼는 상한 내에서 확장하고 이후 입력에 재사용한다.
 	// 크기 0인 입력은 허용하지 않으며 EOS 전달 용도로 사용하지 않는다.
 	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool EnqueuePacket(const NvDecPacket& packet);
 

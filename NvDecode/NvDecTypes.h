@@ -59,9 +59,15 @@ struct NvDecConfig
 	// 처리 중인 패킷을 포함한 최대 보관 개수다. 1 이상이며 2의 거듭제곱일 필요는 없다.
 	std::uint32_t inputQueueDepth = 8;
 
-	// 패킷 하나의 최대 바이트 수다. 1 이상이며 std::uint32_t 범위 이내여야 한다.
-	// 큐가 패킷을 자기 버퍼로 복사하므로 가장 큰 패킷이 들어갈 수 있어야 한다.
-	std::size_t maxPacketSize = 512 * 1024;
+	// 항목마다 처음 확보할 바이트 수다. 1 이상이며 maxPacketSize 이하여야 한다.
+	// 더 큰 입력은 필요할 때 확장하며, 반납 후에도 확보한 공간을 유지한다.
+	std::size_t initialPacketCapacity = 512 * 1024;
+
+	// 패킷 하나의 안전 상한이다. 초과 입력은 거부하며 std::uint32_t 범위 이내여야 한다.
+	// 기본값은 모든 스트림의 IDR 크기를 보장하지 않는다. 송신 설정에 맞춰 조정한다.
+	// 버퍼 크기의 합계 상한은 inputQueueDepth * maxPacketSize다.
+	// 확장 중의 임시 버퍼와 컨테이너·할당자 오버헤드는 별도다.
+	std::size_t maxPacketSize = 16 * 1024 * 1024;
 
 	// 출력 슬롯 수. 2 의 n 승이며 최소 2.
 	//

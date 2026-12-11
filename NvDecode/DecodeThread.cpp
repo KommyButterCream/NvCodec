@@ -72,7 +72,7 @@ void DecodeThread::Run()
 
 		// 큐가 크기 0 입력과 uint32_t 범위를 넘는 패킷을 차단한다.
 		const bool parsed = m_decoder->Parse(
-			packet->data,
+			packet->data.data(),
 			static_cast<std::uint32_t>(packet->size),
 			packet->timestamp,
 			true, 

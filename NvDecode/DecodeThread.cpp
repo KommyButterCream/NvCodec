@@ -64,6 +64,7 @@ void DecodeThread::Run()
 			if (m_inputQueue->IsRunning())
 			{
 				m_decoder->EnterFaultedState(NvDecErrorCode::DecoderFaulted, E_UNEXPECTED, "DecodeThread: held packet");
+				m_decoder->DispatchPendingErrorNotifications();
 			}
 
 			break;

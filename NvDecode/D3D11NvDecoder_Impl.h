@@ -154,7 +154,7 @@ private:
 	// 출력 프레임 생성
 	std::int32_t OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo);
 	bool CopyDecodedFrameToOutput(std::uint32_t slot, CUdeviceptr decodedFrame, std::size_t sourcePitch);
-	bool ConvertAndCopyFrame(DecodeOutputSlot& output, CUarray destinationArray,
+	bool ConvertAndCopyFrame(const DecodeOutputSlot& output, CUarray destinationArray,
 		CUdeviceptr decodedFrame, std::size_t sourcePitch);
 
 	// 출력 프레임 수명
@@ -199,6 +199,8 @@ private:
 		std::source_location location = std::source_location::current());
 
 	// 사용자 콜백 통지
+	void DeferOutputPoolExhausted();
+	void DispatchPendingErrorNotifications();
 	void InvokeFrameCallback(const Frame& frame);
 	void InvokeErrorCallback(NvDecErrorCode errorCode);
 
@@ -258,9 +260,11 @@ private:
 	std::condition_variable m_framesReturned;
 	std::atomic_bool m_faulted = false;
 
-	// 오류 상세를 읽고 쓰는 동안만 사용한다.
+	// 오류 상세와 대기 중인 통지를 보호한다.
 	mutable std::mutex m_errorMutex;
 	NvDecErrorInfo m_lastErrorInfo = {};
+	NvDecErrorCode m_pendingFaultNotification = NvDecErrorCode::None;
+	bool m_pendingOutputPoolExhausted = false;
 
 	// 초기화·시작·종료·콜백 등록은 호스트가 직렬화한다.
 	// 시작 시도 또는 첫 Parse부터 Destroy까지 세션 구성을 고정한다.

@@ -63,6 +63,7 @@
       <AdditionalDependencies>nvcuvid.lib;nvencodeapi.lib;cuda.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <CudaCompile>
+      <CodeGeneration>compute_75,sm_75;compute_89,sm_89</CodeGeneration>
       <AdditionalOptions>-std=c++20 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalCompilerOptions>/utf-8</AdditionalCompilerOptions>
     </CudaCompile>
@@ -88,6 +89,7 @@
       <AdditionalDependencies>nvcuvid.lib;nvencodeapi.lib;cuda.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <CudaCompile>
+      <CodeGeneration>compute_75,sm_75;compute_89,sm_89</CodeGeneration>
       <AdditionalOptions>-std=c++20 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalCompilerOptions>/utf-8</AdditionalCompilerOptions>
     </CudaCompile>

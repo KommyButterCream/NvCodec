@@ -26,6 +26,6 @@ private:
 	void Run() override;
 
 private:
-	DecodePacketQueue* m_inputQueue = nullptr;
+	DecodePacketQueue* m_inputQueue = nullptr;	// 디코딩 입력 큐
 	D3D11NvDecoder_Impl* m_decoder = nullptr;
 };

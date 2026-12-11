@@ -10,7 +10,14 @@ D3D11NvDecoder::D3D11NvDecoder()
 {
 }
 
-D3D11NvDecoder::~D3D11NvDecoder() = default;
+D3D11NvDecoder::~D3D11NvDecoder()
+{
+	// 최종 해제 실패 시 의존 자원의 자동 소멸을 막기 위해 Impl을 의도적으로 남긴다.
+	if (m_impl && !m_impl->Destroy())
+	{
+		(void)m_impl.release();
+	}
+}
 
 bool D3D11NvDecoder::Initialize(
 	ID3D11Device* device, 
@@ -33,7 +40,8 @@ bool D3D11NvDecoder::Initialize(
 
 void D3D11NvDecoder::Destroy()
 {
-	m_impl->Destroy();
+	// 공개 반환형은 유지하고 최초 오류 기록은 조회할 수 있게 남긴다.
+	(void)m_impl->Destroy();
 }
 
 bool D3D11NvDecoder::StartDecodeThread()

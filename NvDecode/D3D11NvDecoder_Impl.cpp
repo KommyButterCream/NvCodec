@@ -69,10 +69,7 @@ private:
 
 D3D11NvDecoder_Impl::D3D11NvDecoder_Impl() = default;
 
-D3D11NvDecoder_Impl::~D3D11NvDecoder_Impl()
-{
-	Destroy();
-}
+D3D11NvDecoder_Impl::~D3D11NvDecoder_Impl() = default;
 
 // =============================================================================
 // 공개 API
@@ -132,14 +129,7 @@ bool D3D11NvDecoder_Impl::Initialize(
 	// 기존 디바이스와 같은 포인터를 받아도 Destroy 동안 참조를 유지한다.
 	Microsoft::WRL::ComPtr<ID3D11Device> retainedDevice = device;
 
-	Destroy();
-
-	if (m_cudaContext || 
-		m_parserHandle || 
-		m_decoderHandle ||
-		m_videoContextLock ||
-		m_cudaStream ||
-		m_device)
+	if (!Destroy())
 	{
 		return false;
 	}
@@ -175,13 +165,15 @@ bool D3D11NvDecoder_Impl::Initialize(
 	return true;
 }
 
-void D3D11NvDecoder_Impl::Destroy()
+bool D3D11NvDecoder_Impl::Destroy()
 {
-	// 워커 합류 전에 처리 잠금을 잡지 않는다.
+	// 워커가 처리 잠금을 사용할 수 있으므로 합류를 먼저 완료한다.
 	StopDecodeThread();
-
 	std::lock_guard<std::mutex> processingLock(m_processingMutex);
 
+	// 종료 실패 후에는 세션 사용을 재개하거나 콜백을 변경하지 않는다.
+	m_faulted.store(true);
+	m_sessionStarted = true;
 	m_inputQueue.reset();
 	WaitForFrameReturns();
 
@@ -189,82 +181,18 @@ void D3D11NvDecoder_Impl::Destroy()
 	{
 		if (!CheckCudaResult(cuvidDestroyVideoParser(m_parserHandle), "cuvidDestroyVideoParser"))
 		{
-			return;
+			return false;
 		}
-
 		m_parserHandle = nullptr;
 	}
 
-	if (m_cudaContext)
+	if (!DestroyCudaResources())
 	{
-		{
-			ScopedCudaContext cudaContext(*this);
-			if (!cudaContext.IsActive())
-			{
-				return;
-			}
-
-			if (!WaitForGpuWork() || !DestroyOutputSlots() || !DestroyConversionBuffers())
-			{
-				return;
-			}
-
-			if (m_decoderHandle)
-			{
-				if (!CheckCudaResult(cuvidDestroyDecoder(m_decoderHandle), "cuvidDestroyDecoder"))
-				{
-					return;
-				}
-				m_decoderHandle = nullptr;
-			}
-
-			if (m_cudaStream)
-			{
-				if (!CheckCudaResult(cuStreamDestroy(m_cudaStream), "cuStreamDestroy"))
-				{
-					return;
-				}
-				m_cudaStream = nullptr;
-			}
-
-			if (m_videoContextLock)
-			{
-				if (!CheckCudaResult(cuvidCtxLockDestroy(m_videoContextLock), "cuvidCtxLockDestroy"))
-				{
-					return;
-				}
-
-				m_videoContextLock = nullptr;
-			}
-
-			if (!cudaContext.Close())
-			{
-				return;
-			}
-		}
-
-		if (!CheckCudaResult(cuDevicePrimaryCtxRelease(m_cudaDevice), "cuDevicePrimaryCtxRelease"))
-		{
-			return;
-		}
-
-		m_cudaContext = nullptr;
+		return false;
 	}
 
-	m_frameCallback = nullptr;
-	m_frameCallbackUserData = nullptr;
-	m_errorCallback = nullptr;
-	m_errorCallbackUserData = nullptr;
-	m_sessionStarted = false;
-	m_videoFormatDesc = {};
-	m_currentVideoFormat = {};
-	m_writeSequence = 0;
-	m_readSequence = 0;
-	m_outputTextureWidth = 0;
-	m_outputTextureHeight = 0;
-	m_outputSlotCount = 0;
-	m_device.Reset();
-	m_contextGate = nullptr;
+	ResetSessionState();
+	return true;
 }
 
 bool D3D11NvDecoder_Impl::StartDecodeThread()
@@ -1546,6 +1474,102 @@ bool D3D11NvDecoder_Impl::DestroyConversionBuffers()
 	}
 
 	return succeeded;
+}
+
+bool D3D11NvDecoder_Impl::DestroyCudaResources()
+{
+	// 컨텍스트 확보 전 초기화에 실패했다면 해제할 GPU 자원이 없다.
+	if (!m_cudaContext)
+	{
+		return true;
+	}
+
+	{
+		ScopedCudaContext cudaContext(*this);
+		if (!cudaContext.IsActive())
+		{
+			return false;
+		}
+
+		// 완료를 확인하지 못하면 GPU가 사용 중일 수 있는 자원을 유지한다.
+		if (m_cudaStream)
+		{
+			if (!CheckCudaResult(cuStreamSynchronize(m_cudaStream), "DestroyCudaResources: cuStreamSynchronize"))
+			{
+				return false;
+			}
+		}
+
+		// GPU 작업 완료 후 독립적인 자원은 각각 해제를 시도한다.
+		const bool outputsReleased = DestroyOutputSlots();
+		const bool buffersReleased = DestroyConversionBuffers();
+		bool decoderReleased = true;
+		if (m_decoderHandle)
+		{
+			decoderReleased = CheckCudaResult(cuvidDestroyDecoder(m_decoderHandle), "cuvidDestroyDecoder");
+			if (decoderReleased)
+			{
+				m_decoderHandle = nullptr;
+			}
+		}
+
+		if (!outputsReleased || !buffersReleased || !decoderReleased)
+		{
+			return false;
+		}
+
+		if (m_cudaStream)
+		{
+			if (!CheckCudaResult(cuStreamDestroy(m_cudaStream), "cuStreamDestroy"))
+			{
+				return false;
+			}
+			m_cudaStream = nullptr;
+		}
+
+		if (m_videoContextLock)
+		{
+			if (!CheckCudaResult(cuvidCtxLockDestroy(m_videoContextLock), "cuvidCtxLockDestroy"))
+			{
+				return false;
+			}
+			m_videoContextLock = nullptr;
+		}
+
+		if (!cudaContext.Close())
+		{
+			return false;
+		}
+	}
+
+	// 이전 컨텍스트를 복원한 뒤 소유한 primary context 참조를 반납한다.
+	if (!CheckCudaResult(cuDevicePrimaryCtxRelease(m_cudaDevice), "cuDevicePrimaryCtxRelease"))
+	{
+		return false;
+	}
+	m_cudaContext = nullptr;
+	return true;
+}
+
+void D3D11NvDecoder_Impl::ResetSessionState()
+{
+	// 자원 해제 성공 후 상태를 초기화한다. 최초 오류와 풀 세대는 보존한다.
+	m_frameCallback = nullptr;
+	m_frameCallbackUserData = nullptr;
+	m_errorCallback = nullptr;
+	m_errorCallbackUserData = nullptr;
+	m_sessionStarted = false;
+	m_config = {};
+	m_videoFormatDesc = {};
+	m_currentVideoFormat = {};
+	m_writeSequence = 0;
+	m_readSequence = 0;
+	m_outputTextureWidth = 0;
+	m_outputTextureHeight = 0;
+	m_outputSlotCount = 0;
+	m_cudaDevice = 0;
+	m_device.Reset();
+	m_contextGate = nullptr;
 }
 
 // =============================================================================

@@ -5,15 +5,15 @@
 // 저지연 H.264 High / CBR 설정이다. 변경하려면 종료 후 재초기화한다.
 struct NvEncConfig
 {
-    std::uint32_t width = 0;
-    std::uint32_t height = 0;
+	std::uint32_t width = 0;
+	std::uint32_t height = 0;
 
-    std::uint32_t encodeSlotCount = 4;     // 최소 2이며 2의 거듭제곱이어야 한다.
-    std::uint32_t frameRateNumerator = 60;
-    std::uint32_t frameRateDenominator = 1;
-    std::uint32_t averageBitrateBps = 5'000'000;
+	std::uint32_t encodeSlotCount = 4;     // 최소 2이며 2의 거듭제곱이어야 한다.
+	std::uint32_t frameRateNumerator = 60;
+	std::uint32_t frameRateDenominator = 1;
+	std::uint32_t averageBitrateBps = 5'000'000;
 
-    std::uint32_t gopLengthFrames = 60;   // 주기적 IDR 간격이다. 즉시 요청은 RequestKeyFrame을 사용한다
+	std::uint32_t gopLengthFrames = 60;   // 주기적 IDR 간격이다. 즉시 요청은 RequestKeyFrame을 사용한다
 };
 
 // 공유 입력을 식별하는 정보다. 이 구조체 자체는 텍스처나 사용권을 소유하지 않는다.

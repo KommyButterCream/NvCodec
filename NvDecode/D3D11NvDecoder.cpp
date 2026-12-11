@@ -20,7 +20,7 @@ D3D11NvDecoder::~D3D11NvDecoder()
 }
 
 bool D3D11NvDecoder::Initialize(
-	ID3D11Device* device, 
+	ID3D11Device* device,
 	const NvDecConfig& config,
 	ID3D11ImmediateContextGate* contextGate)
 {
@@ -29,7 +29,7 @@ bool D3D11NvDecoder::Initialize(
 
 bool D3D11NvDecoder::Initialize(
 	ID3D11Device* device,
-	ID3D11ImmediateContextGate* contextGate, 
+	ID3D11ImmediateContextGate* contextGate,
 	bool sharedOutputTextureMode)
 {
 	NvDecConfig config = {};
@@ -72,9 +72,9 @@ void D3D11NvDecoder::SetErrorCallback(ErrorCallback callback, void* userData)
 bool D3D11NvDecoder::Parse(
 	const std::uint8_t* data,
 	std::uint32_t size,
-	std::uint64_t timestamp, 
-	bool endOfPicture, 
-	bool endOfStream, 
+	std::uint64_t timestamp,
+	bool endOfPicture,
+	bool endOfStream,
 	bool discontinuity)
 {
 	return m_impl->Parse(data, size, timestamp, endOfPicture, endOfStream, discontinuity);

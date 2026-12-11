@@ -62,7 +62,7 @@ bool D3D11NvEncoder_Impl::Initialize(
 	ID3D11ImmediateContextGate* contextGate)
 {
 	// 설정을 검증하고 인코딩 자원과 입력 메일박스를 준비한다. 시작한 세션은 먼저 Destroy해야 한다.
-	if (m_inputSessionStarted)
+	if (m_sessionStarted)
 	{
 		return false;
 	}
@@ -158,14 +158,14 @@ void D3D11NvEncoder_Impl::Destroy()
 	m_errorCallback = nullptr;
 	m_errorCallbackUserData = nullptr;
 
-	m_inputSessionStarted = false;
+	m_sessionStarted = false;
 	m_acceptingFrames.store(false);
 }
 
 bool D3D11NvEncoder_Impl::RegisterSharedInputPool(const HANDLE* sharedHandles, std::uint32_t count)
 {
 	// 공유 텍스처를 열고 규격을 검사한 뒤 입력 목록을 교체한다. 실패하면 기존 목록을 유지한다.
-	if (m_inputSessionStarted || m_encodeThread || IsFaulted())
+	if (m_sessionStarted || m_encodeThread || IsFaulted())
 	{
 		return false;
 	}
@@ -246,7 +246,7 @@ bool D3D11NvEncoder_Impl::RegisterSharedInputPool(const HANDLE* sharedHandles, s
 bool D3D11NvEncoder_Impl::StartEncodeThread()
 {
 	// 반납 콜백을 연결하고 완료·제출 워커를 시작하여 입력을 받는다.
-	if (IsFaulted() || m_inputSessionStarted)
+	if (IsFaulted() || m_sessionStarted)
 	{
 		return false;
 	}
@@ -259,7 +259,7 @@ bool D3D11NvEncoder_Impl::StartEncodeThread()
 	}
 
 	// 스레드를 만들기 전에 콜백 등록을 닫는다. 실패한 시작도 재초기화가 필요하다.
-	m_inputSessionStarted = true;
+	m_sessionStarted = true;
 	try
 	{
 		// 워커 시작 전에 사용자 반납 콜백을 메일박스에 직접 연결한다.
@@ -328,7 +328,7 @@ void D3D11NvEncoder_Impl::StopEncodeThread()
 bool D3D11NvEncoder_Impl::EnqueueFrame(const NvEncInputFrame& frame)
 {
 	// 입력 식별자와 실행 상태를 검사하여 최신 입력 메일박스에 접수한다.
-	if (!m_encoderHandle || !m_inputMailbox || !m_inputSessionStarted || !m_encodeThread
+	if (!m_encoderHandle || !m_inputMailbox || !m_sessionStarted || !m_encodeThread
 		|| !m_frameReleaseCallback || frame.inputToken == 0 || frame.sourceSlotId < 0
 		|| !m_acceptingFrames.load() || IsFaulted())
 	{
@@ -346,7 +346,7 @@ bool D3D11NvEncoder_Impl::EnqueueFrame(const NvEncInputFrame& frame)
 void D3D11NvEncoder_Impl::SetEncodedPacketCallback(EncodedPacketCallback callback, void* userData)
 {
 	// 세션 시작 시도 전에 인코딩 결과 콜백과 사용자 데이터를 등록한다.
-	if (m_inputSessionStarted)
+	if (m_sessionStarted)
 	{
 		return;
 	}
@@ -358,7 +358,7 @@ void D3D11NvEncoder_Impl::SetEncodedPacketCallback(EncodedPacketCallback callbac
 void D3D11NvEncoder_Impl::SetErrorCallback(ErrorCallback callback, void* userData)
 {
 	// 세션 시작 시도 전에 오류 상태 전환 콜백과 사용자 데이터를 등록한다.
-	if (m_inputSessionStarted)
+	if (m_sessionStarted)
 	{
 		return;
 	}
@@ -370,7 +370,7 @@ void D3D11NvEncoder_Impl::SetErrorCallback(ErrorCallback callback, void* userDat
 void D3D11NvEncoder_Impl::SetFrameReleaseCallback(NvEncFrameReleaseCallback callback, void* userData)
 {
 	// 세션 시작 시도 전에 공유 입력 사용권의 반납 콜백을 등록한다.
-	if (m_inputSessionStarted)
+	if (m_sessionStarted)
 	{
 		return;
 	}
@@ -475,9 +475,9 @@ bool D3D11NvEncoder_Impl::CreateEncoderResources()
 {
 	// 호출자가 context gate를 보유한 상태에서 NVENC 세션, 변환기, 슬롯과 EOS 이벤트를 준비한다.
 	const auto fail = [this](const char* operation)
-	{
-		return CheckHResult(E_FAIL, operation);
-	};
+		{
+			return CheckHResult(E_FAIL, operation);
+		};
 
 	if (!LoadNvEncApi())
 	{
@@ -910,10 +910,10 @@ bool D3D11NvEncoder_Impl::CanSubmitFrame() const
 {
 	// 자원과 실행 상태가 유효하고 다음 입력을 제출할 빈 슬롯이 있는지 확인한다.
 	return m_encoderHandle &&
-		   m_slots &&
-		   m_acceptingFrames.load() &&
-		   !IsFaulted() &&
-		   GetPendingFrameCount() < m_encodeSlotCount;
+		m_slots &&
+		m_acceptingFrames.load() &&
+		!IsFaulted() &&
+		GetPendingFrameCount() < m_encodeSlotCount;
 }
 
 bool D3D11NvEncoder_Impl::WaitForInputSlot()
@@ -1194,9 +1194,9 @@ bool D3D11NvEncoder_Impl::WaitForOutput()
 	m_pendingCondition.wait(
 		lock,
 		[this]
-	{
-		return m_pendingFrameCount != 0 || IsFaulted() || m_completionStopping.load();
-	});
+		{
+			return m_pendingFrameCount != 0 || IsFaulted() || m_completionStopping.load();
+		});
 
 	return !IsFaulted() && !m_completionStopping.load();
 }

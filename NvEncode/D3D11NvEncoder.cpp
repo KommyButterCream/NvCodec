@@ -8,7 +8,7 @@
 #include "D3D11NvEncoder_Impl.h"
 
 D3D11NvEncoder::D3D11NvEncoder()
-    : m_impl(std::make_unique<D3D11NvEncoder_Impl>())
+	: m_impl(std::make_unique<D3D11NvEncoder_Impl>())
 {
 }
 
@@ -89,7 +89,7 @@ bool D3D11NvEncoder::IsFaulted() const noexcept
 
 NvEncErrorCode D3D11NvEncoder::GetLastError() const noexcept
 {
-    return m_impl->GetLastError();
+	return m_impl->GetLastError();
 }
 
 NvEncErrorInfo D3D11NvEncoder::GetLastErrorInfo() const

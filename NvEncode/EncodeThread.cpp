@@ -55,65 +55,65 @@ void EncodeThread::Shutdown()
 
 void EncodeThread::Run()
 {
-    while (!IsStopRequested())
-    {
-        // 슬롯이 없는 동안 입력은 메일박스에 남겨 최신 프레임으로 교체되게 한다.
-        if (!m_encoder->WaitForInputSlot())
-        {
-            break;
-        }
+	while (!IsStopRequested())
+	{
+		// 슬롯이 없는 동안 입력은 메일박스에 남겨 최신 프레임으로 교체되게 한다.
+		if (!m_encoder->WaitForInputSlot())
+		{
+			break;
+		}
 
-        // Shared Pool 에서 Latest Input Frame 을 가져온다.
-        // pending -> held 처리 된 프레임을 반환한다.
-        const EncodeFrameMailbox::InputFrame* frame = m_inputMailbox->AcquireReadFrame();
+		// Shared Pool 에서 Latest Input Frame 을 가져온다.
+		// pending -> held 처리 된 프레임을 반환한다.
+		const EncodeFrameMailbox::InputFrame* frame = m_inputMailbox->AcquireReadFrame();
 
-        if (!frame)
-        {
-            if (m_inputMailbox->IsRunning())
-            {
-                // 단일 소비자가 이전 held 프레임을 반납하지 않은 경우다.
-                m_encoder->EnterFaultedState(
-                    NvEncErrorCode::EncoderFaulted);
-            }
+		if (!frame)
+		{
+			if (m_inputMailbox->IsRunning())
+			{
+				// 단일 소비자가 이전 held 프레임을 반납하지 않은 경우다.
+				m_encoder->EnterFaultedState(
+					NvEncErrorCode::EncoderFaulted);
+			}
 
-            break;
-        }
+			break;
+		}
 
-        // 생산자 쪽에서 설정된 framdid 를 읽어온다.
-        const std::uint64_t frameId = frame->frameId;
+		// 생산자 쪽에서 설정된 framdid 를 읽어온다.
+		const std::uint64_t frameId = frame->frameId;
 
-        // Shared Pool 에 접근할 SlotID
-        const std::uint32_t sourceSlot = static_cast<std::uint32_t>(frame->sourceSlotId);
+		// Shared Pool 에 접근할 SlotID
+		const std::uint32_t sourceSlot = static_cast<std::uint32_t>(frame->sourceSlotId);
 
-        // Shared Pool 의 Texture 를 Encoder Pool 로 복사할 SlotID
-        const std::uint32_t encodeSlot = m_encoder->GetInputSlotIndex();
+		// Shared Pool 의 Texture 를 Encoder Pool 로 복사할 SlotID
+		const std::uint32_t encodeSlot = m_encoder->GetInputSlotIndex();
 
-        // Shared Pool -> Encoder Pool Texture 복사
-        const HRESULT prepareResult = m_encoder->StageFrameFromSharedSlot(sourceSlot, encodeSlot);
+		// Shared Pool -> Encoder Pool Texture 복사
+		const HRESULT prepareResult = m_encoder->StageFrameFromSharedSlot(sourceSlot, encodeSlot);
 
-        // 복사 작업이 완료되었으므로 Shared Pool 의 held frame 초기화한다.
-        m_inputMailbox->ReleaseReadFrame();
+		// 복사 작업이 완료되었으므로 Shared Pool 의 held frame 초기화한다.
+		m_inputMailbox->ReleaseReadFrame();
 
-        if (FAILED(prepareResult))
-        {
-            m_encoder->HandleSharedInputFailure(prepareResult);
-            break;
-        }
+		if (FAILED(prepareResult))
+		{
+			m_encoder->HandleSharedInputFailure(prepareResult);
+			break;
+		}
 
-        if (prepareResult == S_FALSE)
-        {
-            continue;
-        }
+		if (prepareResult == S_FALSE)
+		{
+			continue;
+		}
 
-        // 복사가 완료되었으므로 Encoder Pool 의 encodeSlot 에 인코딩 요청
-        if (!m_encoder->SubmitFrame(encodeSlot, frameId))
-        {
-            if (m_encoder->IsFaulted())
-            {
-                break;
-            }
+		// 복사가 완료되었으므로 Encoder Pool 의 encodeSlot 에 인코딩 요청
+		if (!m_encoder->SubmitFrame(encodeSlot, frameId))
+		{
+			if (m_encoder->IsFaulted())
+			{
+				break;
+			}
 
-            continue;
-        }
-    }
+			continue;
+		}
+	}
 }

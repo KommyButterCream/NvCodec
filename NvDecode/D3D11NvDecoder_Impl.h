@@ -131,12 +131,16 @@ private:
 
 	struct DecodeOutputSlot
 	{
-		Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;	// BGRA 출력 텍스처 소유
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> bgraTexture;	// BGRA 출력 텍스처 소유
 		Microsoft::WRL::ComPtr<IDXGIKeyedMutex> keyedMutex; // 공유 텍스처 접근권 동기화
 
 		CUgraphicsResource cudaResource = nullptr;			// 텍스처의 CUDA interop 등록
-		CUdeviceptr bgraBuffer = 0;							// BGRA 변환 결과 저장 메모리
-		std::size_t bgraPitch = 0;							// 해당 버퍼의 실제 행 간격
+		CUsurfObject surface = 0;                // 매핑된 출력 배열을 참조하는 surface
+		bool cudaMapped = false;                 // CUDA 매핑 해제 요청이 필요한 상태
+		bool gpuWorkPending = false;             // 스트림 작업의 완료 확인이 필요한 상태
+		CUdeviceptr decodedFrame = 0;            // 반납 전까지 유지할 NVDEC 입력 매핑
+		bool keyedMutexHeld = false;             // 아직 반납하지 않은 공유 출력 접근권
+
 		Frame frame = {};									// 텍스처를 빌려주는 프레임 정보
 		std::uint32_t referenceCount = 0;					// m_frameMutex로 보호하는 외부 참조 수
 	};
@@ -163,7 +167,7 @@ private:
 	static std::int32_t CUDAAPI VideoSequenceCallback(void* userData, CUVIDEOFORMAT* format);
 	// 프레임의 디코딩 작업을 NVDEC에 제출
 	static std::int32_t CUDAAPI PictureDecodeCallback(void* userData, CUVIDPICPARAMS* pictureParams);
-	// 표시할 프레임을 BGRA 출력 텍스처로 변환·복사하고 게시
+	// 표시할 프레임을 BGRA 출력 텍스처에 직접 변환하고 게시
 	static std::int32_t CUDAAPI PictureDisplayCallback(void* userData, CUVIDPARSERDISPINFO* displayInfo);
 
 	// =====================================================================
@@ -180,8 +184,22 @@ private:
 	// 출력 프레임 생성 / 변환
 	// =====================================================================
 	std::int32_t OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo);
-	bool CopyDecodedFrameToOutput(std::uint32_t slot, CUdeviceptr decodedFrame, std::size_t sourcePitch);
-	bool ConvertAndCopyFrame(const DecodeOutputSlot& output, CUarray destinationArray, CUdeviceptr decodedFrame, std::size_t sourcePitch);
+	bool ConvertDecodedFrameToOutput(
+		std::uint32_t slot,
+		CUdeviceptr decodedFrame,
+		std::size_t sourcePitch);
+
+	bool ConvertFrameToSurface(
+		CUsurfObject destinationSurface,
+		CUdeviceptr decodedFrame,
+		std::size_t sourcePitch);
+
+	// =====================================================================
+	// 출력 접근 정리
+	// =====================================================================
+	bool FinishOutputSurfaceAccess(DecodeOutputSlot& output);
+	bool FinishFrameAccess(DecodeOutputSlot& output);
+	bool UnlockVideoContext();
 
 	// =====================================================================
 	// 출력 프레임 수명 관리
@@ -250,6 +268,7 @@ private:
 	CUdevice m_cudaDevice = 0;
 	CUcontext m_cudaContext = nullptr;
 	CUvideoctxlock m_videoContextLock = nullptr;
+	bool m_videoContextUnlockFailed = false; // 다른 스레드에서 잠금 재획득·파괴를 시도하지 않도록 보존
 	CUstream m_cudaStream = nullptr;
 
 	CUvideodecoder m_decoderHandle = nullptr;

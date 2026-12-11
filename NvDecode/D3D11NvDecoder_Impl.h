@@ -127,6 +127,8 @@ private:
 private:
 	// 초기화
 	bool CreateCudaResources();
+	bool CreateCudaContext();
+	bool CreateParser();
 	bool CreateInputQueue(std::size_t depth, std::size_t bufferSize);
 
 	// 출력 자원 생성
@@ -140,8 +142,11 @@ private:
 
 	// 스트림 설정과 디코딩
 	std::int32_t OnVideoSequence(CUVIDEOFORMAT* format);
+	bool ValidateVideoFormat(const CUVIDEOFORMAT& format);
+	bool CheckDecoderCapabilities(const CUVIDEOFORMAT& format);
+	bool CreateDecoder(const CUVIDEOFORMAT& format);
 	// 실패는 0, 기존 서페이스 수 유지는 1, 새 서페이스 수 지정은 2 이상이다.
-	std::int32_t ReconfigureForVideoFormat(CUVIDEOFORMAT* videoFormat);
+	std::int32_t ReconfigureForVideoFormat(const CUVIDEOFORMAT& format);
 	std::int32_t OnPictureDecode(CUVIDPICPARAMS* pictureParams);
 
 	// 출력 프레임 생성

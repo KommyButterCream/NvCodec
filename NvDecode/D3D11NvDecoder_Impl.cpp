@@ -572,7 +572,7 @@ D3D11NvDecoder_Impl::Frame* D3D11NvDecoder_Impl::AcquireFrame()
 	bool acquired = false;
 	{
 		std::lock_guard<std::mutex> frameLock(m_frameMutex);
-		if (output.referenceCount == 0)
+		if (!output.retired && output.referenceCount == 0)
 		{
 			// 사용 중을 알리는 참조수를 증가
 			output.referenceCount = 1;
@@ -603,7 +603,7 @@ D3D11NvDecoder_Impl::Frame* D3D11NvDecoder_Impl::AcquireFrame()
 	return frame;
 }
 
-void D3D11NvDecoder_Impl::ReleaseFrame(Frame* frame)
+void D3D11NvDecoder_Impl::ReleaseFrame(const Frame* frame, bool retire)
 {
 	// 프레임을 반납하고 해당 출력 슬롯을 초기화한다.
 	if (!frame)
@@ -643,6 +643,8 @@ void D3D11NvDecoder_Impl::ReleaseFrame(Frame* frame)
 			}
 
 			// 해당 슬롯에 대한 참조수를 하나 내린다.
+			// 콜백의 임시 참조가 뒤늦게 반납되어도 격리 상태를 유지한다.
+			output.retired |= retire;
 			--output.referenceCount;
 			returned = true;
 			becameFree = output.referenceCount == 0;
@@ -680,7 +682,7 @@ bool D3D11NvDecoder_Impl::RetainFrame(const Frame& frame)
 		}
 
 		// 해당 슬롯의 상태 검증
-		if (output.referenceCount == 0 ||
+		if (output.retired || output.referenceCount == 0 ||
 			output.frame.poolGeneration != m_outputPoolGeneration ||
 			output.referenceCount == (std::numeric_limits<std::uint32_t>::max)())
 		{
@@ -1484,9 +1486,9 @@ std::int32_t D3D11NvDecoder_Impl::OnPictureDisplay(CUVIDPARSERDISPINFO* displayI
 
 	// 디코딩 결과를 저장할 슬롯 인덱스 계산
 	const std::uint32_t slot = WrapRingIndex(currentWrite, m_outputSlotCount);
-	if (IsSlotReferenced(slot))
+	if (IsSlotUnavailable(slot))
 	{
-		// 사용할 출력 슬롯에 외부 참조가 남아있다
+		// 외부에서 사용 중이거나 격리한 슬롯은 덮어쓰지 않는다.
 		DeferOutputUnavailable();
 
 		return 1;
@@ -1774,12 +1776,14 @@ bool D3D11NvDecoder_Impl::UnlockVideoContext()
 	return true;
 }
 
-bool D3D11NvDecoder_Impl::IsSlotReferenced(std::uint32_t slot) const
+bool D3D11NvDecoder_Impl::IsSlotUnavailable(std::uint32_t slot) const
 {
-	// 해당 출력 슬롯을 소비자가 참조 중인지 잠금 안에서 확인한다.
+	// 소비자가 사용 중인 슬롯과 공유 접근권을 잃은 슬롯은 다시 쓰지 않는다.
 	std::lock_guard<std::mutex> frameLock(m_frameMutex);
 
-	return slot < kMaxOutputSlotCount && m_outputSlots[slot].referenceCount != 0;
+	return slot >= kMaxOutputSlotCount || 
+		m_outputSlots[slot].retired ||
+		m_outputSlots[slot].referenceCount != 0;
 }
 
 void D3D11NvDecoder_Impl::WaitForFrameReturns()
@@ -1836,6 +1840,7 @@ bool D3D11NvDecoder_Impl::DestroyOutputResource(DecodeOutputSlot& output)
 	}
 
 	const bool accessReleased = FinishFrameAccess(output);
+
 	// 입력 반납이 실패해도 현재 스레드에서 확보한 잠금은 해제한다.
 	const bool unlocked = !needsVideoLock || UnlockVideoContext();
 	if (!accessReleased || !unlocked)
@@ -1856,9 +1861,11 @@ bool D3D11NvDecoder_Impl::DestroyOutputResource(DecodeOutputSlot& output)
 	}
 
 	// CUDA 접근과 등록 해제가 끝난 텍스처만 COM 참조를 반납한다.
+	output.retired = false;
 	output.frame = {};
 	output.keyedMutex.Reset();
 	output.bgraTexture.Reset();
+
 	return true;
 }
 

@@ -168,6 +168,10 @@ public:
 
 	// AcquireFrame 으로 받은 프레임을 반납한다. 슬롯이 다시 쓰인다.
 	D3D11_NVIDIA_DECODER_API void ReleaseFrame(Frame* frame);
+
+	// 공유 접근권 반환에 실패한 경우에만 사용한다. 참조를 반납하되 풀 재생성 전까지 슬롯을 격리한다.
+	// 호출자는 세션 종료를 요청해야 한다.
+	D3D11_NVIDIA_DECODER_API void RetireFrame(const Frame& frame);
 	// 이미 보유한 원본 프레임의 참조만 추가한다. 성공한 횟수만큼 반납한다.
 	// 마지막 반납 이후의 포인터는 재사용하지 않는다. 풀 세대로 이 오용을 판별할 수는 없다.
 	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool RetainFrame(const Frame& frame);

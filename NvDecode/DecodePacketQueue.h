@@ -38,8 +38,8 @@ public:
 	[[nodiscard]] bool Initialize(std::size_t packetCount, std::size_t initialPacketCapacity, std::size_t maxPacketSize);
 
 	// 성공하면 원본 데이터는 즉시 재사용할 수 있다.
-	// 포화·종료·잘못된 입력·상한 초과·할당 실패이면 기존 패킷을 유지하고 false를 반환한다.
-	[[nodiscard]] bool EnqueuePacket(const InputPacket& packet);
+	// 실패하면 기존 패킷을 유지하고 등록 거부 사유를 반환한다.
+	[[nodiscard]] NvDecEnqueueResult EnqueuePacket(const InputPacket& packet);
 
 	// 패킷이 들어오거나 큐가 닫힐 때까지 기다린다.
 	// 반환 포인터는 ReleaseReadPacket 전까지만 유효하다.

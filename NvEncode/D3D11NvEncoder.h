@@ -34,7 +34,7 @@ constexpr DWORD  NVENC_SHARED_INPUT_MUTEX_TIMEOUT_MS = 100;
 // → 입력 제출 중단 → StopEncodeThread → Destroy
 //
 // 초기화·등록·시작·종료는 호스트에서 직렬화한다.
-// StopEncodeThread 전에 모든 EnqueueFrame 호출을 끝내고,
+// StopEncodeThread 전에 모든 입력 제출 호출을 끝내고,
 // Destroy 전에 다른 모든 API 호출을 끝낸다.
 //
 // 입력은 제출 워커가 처리하고 출력은 완료 워커가 회수한다.
@@ -83,7 +83,7 @@ public:
 
 	// 공유 풀과 콜백 등록 후 제출·완료 워커를 시작한다. true는 워커 시작 성공이다.
 	[[nodiscard]] D3D11_NVIDIA_ENCODER_API bool StartEncodeThread();
-	// 새 입력 제출을 차단하고 진행 중인 EnqueueFrame 호출을 모두 끝낸 뒤 호출한다.
+	// 새 입력 제출을 차단하고 진행 중인 입력 제출 호출을 모두 끝낸 뒤 호출한다.
 	// 대기 입력을 반납하고 제출 워커를 합류한 뒤, 정상 상태이면 제출된 출력을 회수한다.
 	// 오류 시 남은 출력은 보장하지 않지만 접수한 입력의 반납은 완료한다.
 	// 반환 시 두 워커와 콜백은 종료된다. 자원 해제는 Destroy에서 수행한다.
@@ -94,12 +94,15 @@ public:
 	// 입력 정보를 복사하여 접수한다. 원본 텍스처는 이 호출에서 복사하지 않는다.
 	// 대기 입력은 최신 한 개만 유지하며 교체된 입력은 반납 콜백으로 돌려준다.
 	//
-	// true: 해당 입력의 반납 통지 책임을 인수하며 반납 콜백을 정확히 한 번 호출한다.
-	// false: 해당 입력의 반납 콜백을 호출하지 않으며 호스트가 사용권을 반납한다.
+	// Success: 해당 입력의 반납 통지 책임을 인수하며 반납 콜백을 정확히 한 번 호출한다.
+	// 그 외: 해당 입력의 반납 콜백을 호출하지 않으며 호스트가 사용권을 반납한다.
 	// 접수 성공은 인코딩이나 출력 콜백 발생을 보장하지 않는다.
 	//
 	// 반납 콜백은 이 함수가 반환하기 전에도 발생할 수 있다.
 	// 호스트는 호출 전에 토큰과 사용권의 연결을 등록해야 한다.
+	[[nodiscard]] D3D11_NVIDIA_ENCODER_API NvEncEnqueueResult TryEnqueueFrame(const NvEncInputFrame& frame);
+
+	// TryEnqueueFrame의 결과가 Success일 때만 true를 반환한다.
 	[[nodiscard]] D3D11_NVIDIA_ENCODER_API bool EnqueueFrame(const NvEncInputFrame& frame);
 
 	// 아래 세 콜백은 Initialize 후 Start 전에 등록한다. 시작 후 Destroy까지 변경 요청은 무시된다.

@@ -56,48 +56,37 @@ void EncodeFrameMailbox::Shutdown()
 	ReleaseInputFrame(released);
 }
 
-bool EncodeFrameMailbox::PostFrame(const InputFrame& frame)
+NvEncEnqueueResult EncodeFrameMailbox::PostFrame(const InputFrame& frame)
 {
-	// 최신 입력을 대기 항목으로 접수하고 교체된 이전 입력을 반납한다.
+	// 대기 중인 입력만 교체하고 소비자가 사용 중인 입력은 유지한다.
 	if (frame.sourceSlotId < 0 || frame.inputToken == 0)
 	{
-		// 토큰 == 0 은 초기화 되지 않은 값으로 사용하므로
-		// 0이 들어온 경우 잘못된 값으로 처리한다.
-		return false;
+		return NvEncEnqueueResult::InvalidFrame;
 	}
 
-	InputFrame released = {};
+	InputFrame released{};
 
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 
 		if (!m_running)
 		{
-			return false;
+			return NvEncEnqueueResult::NotRunning;
 		}
 
-		// 이미 pending 을 보유 중인 경우
-		// 기존 pending 은 Release 를 위해 released 에 보관하고
-		// 신규 frame 을 pending 으로 가지고 있도록 처리한다.
-		// 더블 버퍼링을 하는 것 처럼 처리한다고 생각하면 된다.
 		if (m_hasPendingFrame)
 		{
 			released = m_pendingFrame;
 		}
 
-		// pending 을 최신 프레임으로 업데이트
 		m_pendingFrame = frame;
 		m_hasPendingFrame = true;
 	}
 
-	// 대기중인 스레드에게 처리할 항목이 하나 발생됨을 알림.
 	m_inputCondition.notify_one();
-
-	// Old Pending Frame 은 여기서 반환.
 	ReleaseInputFrame(released);
 
-	// 입력 접수 성공 여부 반환
-	return true;
+	return NvEncEnqueueResult::Success;
 }
 
 EncodeFrameMailbox::InputFrame* EncodeFrameMailbox::AcquireReadFrame()

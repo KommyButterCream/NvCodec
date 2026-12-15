@@ -47,6 +47,15 @@ struct NvEncPacket
 	bool isKeyFrame = false;
 };
 
+// 입력 접수 결과이며 인코딩 완료 여부와는 별개다.
+enum class NvEncEnqueueResult : std::uint32_t
+{
+	Success = 0, // 인코더가 반납 책임을 인수함
+	NotRunning, // 세션 미시작 또는 입력 접수 중단
+	InvalidFrame, // 잘못된 입력 토큰 또는 공유 슬롯
+	EncoderFaulted // 인코더 오류 상태
+};
+
 // 오류가 발생한 처리 영역이다.
 // 오류 기록과 실행 중 Faulted 전환은 별도로 처리한다.
 enum class NvEncErrorCode : std::uint32_t

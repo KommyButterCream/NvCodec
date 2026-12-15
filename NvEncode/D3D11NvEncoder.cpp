@@ -40,9 +40,14 @@ void D3D11NvEncoder::StopEncodeThread()
 	m_impl->StopEncodeThread();
 }
 
-bool D3D11NvEncoder::EnqueueFrame(const NvEncInputFrame& frame)
+NvEncEnqueueResult D3D11NvEncoder::TryEnqueueFrame(const NvEncInputFrame& frame)
 {
 	return m_impl->EnqueueFrame(frame);
+}
+
+bool D3D11NvEncoder::EnqueueFrame(const NvEncInputFrame& frame)
+{
+	return TryEnqueueFrame(frame) == NvEncEnqueueResult::Success;
 }
 
 void D3D11NvEncoder::SetEncodedPacketCallback(EncodedPacketCallback callback, void* userData)

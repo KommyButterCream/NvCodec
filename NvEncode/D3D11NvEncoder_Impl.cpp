@@ -315,19 +315,27 @@ void D3D11NvEncoder_Impl::StopEncodeThread()
 	m_encodeCompletionThread.reset();
 }
 
-bool D3D11NvEncoder_Impl::EnqueueFrame(const NvEncInputFrame& frame)
+NvEncEnqueueResult D3D11NvEncoder_Impl::EnqueueFrame(const NvEncInputFrame& frame)
 {
-	// 입력 식별자와 실행 상태를 검사하여 최신 입력 메일박스에 접수한다.
-	if (!m_encoderHandle || !m_inputMailbox || !m_sessionStarted || !m_encodeThread
-		|| !m_frameReleaseCallback || frame.inputToken == 0 || frame.sourceSlotId < 0
-		|| !m_acceptingFrames.load() || IsFaulted())
+	// 해제된 세션과 실행 중 오류로 입력이 차단된 세션을 구분한다.
+	if (!IsInitialized())
 	{
-		return false;
+		return NvEncEnqueueResult::NotRunning;
 	}
 
-	if (static_cast<std::uint64_t>(frame.sourceSlotId) >= m_sharedInputCount)
+	if (IsFaulted())
 	{
-		return false;
+		return NvEncEnqueueResult::EncoderFaulted;
+	}
+
+	if (!m_acceptingFrames.load() || !m_encodeThread)
+	{
+		return NvEncEnqueueResult::NotRunning;
+	}
+
+	if (frame.sourceSlotId < 0 || static_cast<std::uint64_t>(frame.sourceSlotId) >= m_sharedInputCount)
+	{
+		return NvEncEnqueueResult::InvalidFrame;
 	}
 
 	return m_inputMailbox->PostFrame(frame);

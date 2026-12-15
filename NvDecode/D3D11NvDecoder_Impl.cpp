@@ -401,6 +401,7 @@ bool D3D11NvDecoder_Impl::StartDecodeThread()
 
 	try
 	{
+		// 디코더 스레드를 1번만 생성하고 재사용한다.
 		if (!m_decodeThread)
 		{
 			m_decodeThread = std::make_unique<DecodeThread>(*this);

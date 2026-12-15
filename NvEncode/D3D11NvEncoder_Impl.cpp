@@ -963,11 +963,23 @@ HRESULT D3D11NvEncoder_Impl::StageFrameFromSharedSlot(std::uint32_t sourceSlot, 
 			return S_FALSE;
 		}
 
-		// 공유 텍스처의 keyed mutex를 획득한다. 인코더 context gate와는 별개다.
+		// 같은 디바이스의 CUDA 등록과 공유 텍스처 접근이 겹치지 않도록 보호한다.
+		// 획득에 실패하면 다음 시도 전 게이트를 풀어 다른 작업도 진행시킨다.
+		D3D11ImmediateContextGuard guard(m_contextGate);
 		const HRESULT acquired = mutex->AcquireSync(NVENC_SHARED_INPUT_MUTEX_KEY, 1);
+
 		if (acquired == S_OK)
 		{
-			break;
+			m_D3D11Context->CopyResource(destination, source);
+			m_D3D11Context->Flush();
+
+			const HRESULT released = mutex->ReleaseSync(NVENC_SHARED_INPUT_MUTEX_KEY);
+			if (released != S_OK)
+			{
+				return FAILED(released) ? released : E_FAIL;
+			}
+
+			return m_D3D11Device->GetDeviceRemovedReason();
 		}
 
 		if (acquired == WAIT_ABANDONED)
@@ -985,22 +997,6 @@ HRESULT D3D11NvEncoder_Impl::StageFrameFromSharedSlot(std::uint32_t sourceSlot, 
 			return S_FALSE;
 		}
 	}
-
-	{
-		D3D11ImmediateContextGuard guard(m_contextGate);
-		m_D3D11Context->CopyResource(destination, source);
-		m_D3D11Context->Flush();
-	}
-
-	// 공유 텍스처 접근권을 반납한다. 캡처 사용권 반납 콜백과는 별개다.
-	const HRESULT released = mutex->ReleaseSync(NVENC_SHARED_INPUT_MUTEX_KEY);
-
-	if (released != S_OK)
-	{
-		return FAILED(released) ? released : E_FAIL;
-	}
-
-	return m_D3D11Device->GetDeviceRemovedReason();
 }
 
 bool D3D11NvEncoder_Impl::SubmitFrame(std::uint32_t encodeSlot, std::uint64_t frameId)

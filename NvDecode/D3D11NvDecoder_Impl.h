@@ -87,7 +87,7 @@ public:
 	// 프레임 수신
 	// =====================================================================
 	Frame* AcquireFrame();
-	void ReleaseFrame(Frame* frame);
+	void ReleaseFrame(const Frame* frame, bool retire = false);
 	bool RetainFrame(const Frame& frame);
 	bool GetSharedOutputPool(D3D11NvDecoder::SharedOutputPool& pool) const;
 
@@ -132,18 +132,19 @@ private:
 
 	struct DecodeOutputSlot
 	{
-		Microsoft::WRL::ComPtr<ID3D11Texture2D> bgraTexture;	// BGRA 출력 텍스처 소유
-		Microsoft::WRL::ComPtr<IDXGIKeyedMutex> keyedMutex; // 공유 텍스처 접근권 동기화
-
-		CUgraphicsResource cudaResource = nullptr;			// 텍스처의 CUDA interop 등록
-		CUsurfObject surface = 0;                // 매핑된 출력 배열을 참조하는 surface
-		bool cudaMapped = false;                 // CUDA 매핑 해제 요청이 필요한 상태
-		bool gpuWorkPending = false;             // 스트림 작업의 완료 확인이 필요한 상태
-		CUdeviceptr decodedFrame = 0;            // 반납 전까지 유지할 NVDEC 입력 매핑
-		bool keyedMutexHeld = false;             // 아직 반납하지 않은 공유 출력 접근권
-
-		Frame frame = {};									// 텍스처를 빌려주는 프레임 정보
-		std::uint32_t referenceCount = 0;					// m_frameMutex로 보호하는 외부 참조 수
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> bgraTexture; // BGRA 출력 텍스처 소유
+		Microsoft::WRL::ComPtr<IDXGIKeyedMutex> keyedMutex;  // 공유 텍스처 접근권 동기화
+															 
+		CUgraphicsResource cudaResource = nullptr;			 // 텍스처의 CUDA interop 등록
+		CUsurfObject surface = 0;							 // 매핑된 출력 배열을 참조하는 surface
+		bool cudaMapped = false;							 // CUDA 매핑 해제 요청이 필요한 상태
+		bool gpuWorkPending = false;						 // 스트림 작업의 완료 확인이 필요한 상태
+		CUdeviceptr decodedFrame = 0;						 // 반납 전까지 유지할 NVDEC 입력 매핑
+		bool keyedMutexHeld = false;						 // 아직 반납하지 않은 공유 출력 접근권
+															 
+		Frame frame = {};									 // 텍스처를 빌려주는 프레임 정보
+		bool retired = false;								 // 오류 발생 시 슬롯 재사용 금지 플래그
+		std::uint32_t referenceCount = 0;					 // m_frameMutex로 보호하는 외부 참조 수
 	};
 
 private:
@@ -205,7 +206,7 @@ private:
 	// =====================================================================
 	// 출력 프레임 수명 관리
 	// =====================================================================
-	bool IsSlotReferenced(std::uint32_t slot) const;
+	bool IsSlotUnavailable(std::uint32_t slot) const;
 	void WaitForFrameReturns();
 
 	// =====================================================================

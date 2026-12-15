@@ -84,6 +84,11 @@ D3D11NvDecoder::Frame* D3D11NvDecoder::AcquireFrame()
 	return m_impl->AcquireFrame();
 }
 
+void D3D11NvDecoder::RetireFrame(const Frame& frame)
+{
+	m_impl->ReleaseFrame(&frame, true);
+}
+
 void D3D11NvDecoder::ReleaseFrame(Frame* frame)
 {
 	m_impl->ReleaseFrame(frame);

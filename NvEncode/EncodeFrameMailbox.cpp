@@ -1,6 +1,4 @@
-﻿#include "pch.h"
-
-#include "EncodeFrameMailbox.h"
+﻿#include "EncodeFrameMailbox.h"
 
 #include <mutex> // for std::lock_guard, std::unique_lock, std::mutex
 

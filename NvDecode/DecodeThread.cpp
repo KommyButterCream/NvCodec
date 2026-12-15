@@ -1,5 +1,4 @@
-﻿#include "pch.h"
-#include "DecodeThread.h"
+﻿#include "DecodeThread.h"
 
 #include "D3D11NvDecoder_Impl.h"
 #include "DecodePacketQueue.h"

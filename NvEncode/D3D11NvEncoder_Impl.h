@@ -18,7 +18,8 @@
 #include <memory> // for std::unique_ptr
 #include <atomic> // for std::atomic
 #include <mutex> // for std::mutex
-#include <condition_variable> // for std::condition_variable
+#include <stop_token> // for std::stop_token
+#include <condition_variable> // for std::condition_variable_any
 #include <vector> // for std::vector
 
 struct ID3D11Device;
@@ -152,7 +153,6 @@ private:
 	bool CreateEncodeTextureSlots();
 	bool CreateSlotResources(EncodeSlot& slot);
 	bool CreateCompletionEvent(HANDLE& event);
-	bool CreateEncodeCompletionThread();
 
 	// =====================================================================
 	// 입력 준비 / 인코딩 제출
@@ -169,10 +169,10 @@ private:
 	// =====================================================================
 	// 출력 완료 대기 / 회수
 	// =====================================================================
-	bool WaitForOutput();
-	bool ProcessEncodeCompletion(HANDLE stopEvent);
-	HRESULT WaitForEncodeCompletion(std::uint32_t slot, HANDLE stopEvent);
-	HRESULT WaitForDeviceEvent(HANDLE event, HANDLE stopEvent, std::uint32_t timeoutMilliseconds) const;
+	bool WaitForOutput(std::stop_token stopToken);
+	bool ProcessEncodeCompletion(std::stop_token stopToken);
+	HRESULT WaitForEncodeCompletion(std::uint32_t slot, std::stop_token stopToken);
+	HRESULT WaitForDeviceEvent(HANDLE event, std::stop_token stopToken, std::uint32_t timeoutMilliseconds) const;
 	bool ReadEncodedBitstream(std::uint32_t slot, NvEncPacket& packet);
 	bool UnmapInputResource(std::uint32_t slot);
 	void ClearPendingFrame(std::uint32_t slot);
@@ -184,8 +184,6 @@ private:
 	// =====================================================================
 	void CloseInput();
 	bool DrainEncoder();
-	void RequestCompletionStop();
-	void DestroyEncodeCompletionThread();
 	void DestroyEncoderResources();
 	void ReleaseSlotNvEncResources(EncodeSlot& slot);
 	void DestroyCompletionEvent(HANDLE& event);
@@ -256,7 +254,7 @@ private:
 	// =====================================================================
 	std::uint32_t m_pendingFrameCount = 0;
 	mutable std::mutex m_pendingMutex;
-	mutable std::condition_variable m_pendingCondition;
+	mutable std::condition_variable_any m_pendingCondition;
 
 	// =====================================================================
 	// 스레드 제어 / 오류 상태
@@ -265,7 +263,6 @@ private:
 	std::atomic<bool> m_forceKeyFrame{ false };
 	std::atomic<bool> m_acceptingFrames{ false };
 	std::atomic<NvEncErrorCode> m_lastError{ NvEncErrorCode::None };
-	std::atomic<bool> m_completionStopping{ false };
 	NvEncErrorInfo m_lastErrorInfo = {};
 	std::atomic<bool> m_faulted{ false };
 

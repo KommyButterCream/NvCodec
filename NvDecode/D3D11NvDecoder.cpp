@@ -1,5 +1,4 @@
-﻿#include "pch.h"
-#include "D3D11NvDecoder.h"
+﻿#include "D3D11NvDecoder.h"
 #include "D3D11NvDecoder_Impl.h"
 
 #include <cstdint> // for std::uint8_t, std::uint32_t, std::uint64_t

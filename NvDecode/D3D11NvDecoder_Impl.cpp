@@ -1,4 +1,3 @@
-#include "pch.h"
 #include "D3D11NvDecoder_Impl.h"
 
 #include "DecodeThread.h"

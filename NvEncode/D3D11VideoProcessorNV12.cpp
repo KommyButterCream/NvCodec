@@ -1,6 +1,4 @@
-﻿#include "pch.h"
-
-#include "D3D11VideoProcessorNV12.h"
+﻿#include "D3D11VideoProcessorNV12.h"
 
 #include "../../D3D11EngineInterface/ID3D11ImmediateContextGate.h"
 

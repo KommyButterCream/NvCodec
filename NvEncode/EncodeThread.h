@@ -1,27 +1,22 @@
 ﻿#pragma once
 
-#include "../../Core/Concurrency/ThreadBase.h"
+#include <stop_token> // for std::stop_token
+#include <thread> // for std::jthread
 
-class D3D11NvEncoder_Impl;
 class EncodeFrameMailbox;
+class D3D11NvEncoder_Impl;
 
-// 최신 입력을 복사·변환·제출한다. 출력 회수는 별도 완료 워커가 담당한다.
-class EncodeThread final : public Core::Concurrency::ThreadBase
+// 최신 공유 프레임을 가져와 NVENC에 제출한다. 소멸 전에 입력 대기를 해제해야 한다.
+class EncodeThread final
 {
 public:
-	EncodeThread();
-	~EncodeThread();
+	explicit EncodeThread(EncodeFrameMailbox& mailbox, D3D11NvEncoder_Impl& encoder);
 
 	EncodeThread(const EncodeThread&) = delete;
 	EncodeThread& operator=(const EncodeThread&) = delete;
 
-	bool Initialize(EncodeFrameMailbox* mailbox, D3D11NvEncoder_Impl* encoder);
-	void Shutdown();
-
 private:
-	void Run() override;
+	static void Run(std::stop_token stopToken, EncodeFrameMailbox& mailbox, D3D11NvEncoder_Impl& encoder);
 
-private:
-	EncodeFrameMailbox* m_inputMailbox = nullptr;	// 인코딩 입력 메일박스
-	D3D11NvEncoder_Impl* m_encoder = nullptr;
+	std::jthread m_thread;
 };

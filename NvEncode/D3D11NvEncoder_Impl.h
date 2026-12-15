@@ -73,7 +73,7 @@ public:
 	// =====================================================================
 	// 입력 프레임 접수
 	// =====================================================================
-	bool EnqueueFrame(const NvEncInputFrame& frame);
+	[[nodiscard]] NvEncEnqueueResult EnqueueFrame(const NvEncInputFrame& frame);
 
 	// =====================================================================
 	// 콜백 등록

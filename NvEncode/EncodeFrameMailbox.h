@@ -25,9 +25,8 @@ public:
 	bool Initialize(ReleaseFrameCallback callback, void* userData);
 	void Shutdown();
 
-	// 기존 pending이 있으면 교체하고 기존 입력 반납
-	// 실제 버퍼 슬롯은 별도로 관리되고 여기서는 얇은 인덱스 형태만 관리
-	bool PostFrame(const InputFrame& frame);
+	// 대기 입력을 교체하면 이전 입력은 잠금 밖에서 반납한다.
+	[[nodiscard]] NvEncEnqueueResult PostFrame(const InputFrame& frame);
 
 	// 입력이 올 때까지 기다린 뒤 pending을 held로 전환
 	InputFrame* AcquireReadFrame();

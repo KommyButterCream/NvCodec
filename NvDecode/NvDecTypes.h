@@ -35,11 +35,19 @@ struct NvDecErrorInfo
 	std::uint32_t sourceLine = 0;
 };
 
-// 디코더에 넣는 비트스트림 한 덩어리.
-//
-// data 는 EnqueuePacket 이 반환할 때까지만 유효하면 된다 - 큐가 자기 버퍼로
-// 복사해 간다. 인코더 입력(NvEncInputFrame)이 참조만 싣는 것과 다른 점이다.
-// 그래서 디코더에는 반납 콜백이 없다.
+// 입력 큐에 복사한 결과이며 비동기 디코딩의 성공 여부와는 별개다.
+enum class NvDecEnqueueResult : std::uint32_t
+{
+    Success = 0,       // 입력 큐에 복사 완료
+    QueueFull,         // 소비 중인 항목을 포함해 빈 자리가 없음
+    NotRunning,        // 입력 큐 미생성 또는 종료
+    InvalidPacket,     // 데이터가 없거나 크기가 0
+    PacketTooLarge,    // 설정 상한 또는 버퍼 표현 범위 초과
+    OutOfMemory,       // 버퍼 확장 실패
+    DecoderFaulted     // 디코더 오류 상태
+};
+
+// 압축 비트스트림 한 덩어리. 큐가 복사하므로 data는 등록 함수가 반환할 때까지만 유효하면 된다.
 struct NvDecPacket
 {
 	const std::uint8_t* data = nullptr;

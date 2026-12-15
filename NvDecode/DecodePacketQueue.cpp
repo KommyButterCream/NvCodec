@@ -75,27 +75,32 @@ bool DecodePacketQueue::Initialize(std::size_t packetCount, std::size_t initialP
 	return true;
 }
 
-bool DecodePacketQueue::EnqueuePacket(const InputPacket& packet)
+NvDecEnqueueResult DecodePacketQueue::EnqueuePacket(const InputPacket& packet)
 {
 	// 빈 항목에 입력 데이터를 복사하고 소비자를 깨움
 	if (!packet.data || packet.size == 0)
 	{
-		return false;
+		return NvDecEnqueueResult::InvalidPacket;
 	}
 
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 
-		if (!m_running || packet.size > m_maxPacketSize)
+		if (!m_running)
 		{
-			return false;
+			return NvDecEnqueueResult::NotRunning;
+		}
+
+		if (packet.size > m_maxPacketSize)
+		{
+			return NvDecEnqueueResult::PacketTooLarge;
 		}
 
 		const std::size_t occupiedCount = m_queuedCount + (m_hasHeldPacket ? 1U : 0U);
 
 		if (occupiedCount >= m_packetCount)
 		{
-			return false;
+			return NvDecEnqueueResult::QueueFull;
 		}
 
 		DecodePacketItem& item = m_items[m_writePos];
@@ -116,11 +121,11 @@ bool DecodePacketQueue::EnqueuePacket(const InputPacket& packet)
 			}
 			catch (const std::bad_alloc&)
 			{
-				return false;
+				return NvDecEnqueueResult::OutOfMemory;
 			}
 			catch (const std::length_error&)
 			{
-				return false;
+				return NvDecEnqueueResult::PacketTooLarge;
 			}
 		}
 
@@ -141,7 +146,7 @@ bool DecodePacketQueue::EnqueuePacket(const InputPacket& packet)
 	// 소비자 스레드에 작업이 있음을 알림.
 	m_packetReady.notify_one();
 
-	return true;
+	return NvDecEnqueueResult::Success;
 }
 
 DecodePacketQueue::DecodePacketItem* DecodePacketQueue::AcquireReadPacket()

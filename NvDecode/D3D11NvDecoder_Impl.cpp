@@ -436,12 +436,17 @@ void D3D11NvDecoder_Impl::StopDecodeThread()
 	}
 }
 
-bool D3D11NvDecoder_Impl::EnqueuePacket(const NvDecPacket& packet)
+NvDecEnqueueResult D3D11NvDecoder_Impl::EnqueuePacket(const NvDecPacket& packet)
 {
-	// 오류 상태가 아니면 압축 패킷을 입력 큐에 복사해 접수한다.
-	if (!m_inputQueue || IsFaulted())
+	// Destroy도 오류 플래그를 설정하므로 세션이 해제됐는지 먼저 확인한다.
+	if (!m_inputQueue)
 	{
-		return false;
+		return NvDecEnqueueResult::NotRunning;
+	}
+
+	if (IsFaulted())
+	{
+		return NvDecEnqueueResult::DecoderFaulted;
 	}
 
 	return m_inputQueue->EnqueuePacket(packet);

@@ -53,9 +53,14 @@ void D3D11NvDecoder::StopDecodeThread()
 	m_impl->StopDecodeThread();
 }
 
-bool D3D11NvDecoder::EnqueuePacket(const NvDecPacket& packet)
+NvDecEnqueueResult D3D11NvDecoder::TryEnqueuePacket(const NvDecPacket& packet)
 {
 	return m_impl->EnqueuePacket(packet);
+}
+
+bool D3D11NvDecoder::EnqueuePacket(const NvDecPacket& packet)
+{
+	return TryEnqueuePacket(packet) == NvDecEnqueueResult::Success;
 }
 
 void D3D11NvDecoder::SetFrameCallback(FrameCallback callback, void* userData)

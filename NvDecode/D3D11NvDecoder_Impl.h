@@ -53,6 +53,7 @@ public:
 		const NvDecConfig& config,
 		ID3D11ImmediateContextGate* contextGate);
 	bool Destroy();
+	bool Shutdown();
 
 	// =====================================================================
 	// 디코드 스레드 제어
@@ -297,6 +298,7 @@ private:
 	// 디코드 스레드 / 콜백
 	// =====================================================================
 	std::unique_ptr<DecodePacketQueue> m_inputQueue;
+	// 비동기 디코딩을 처음 시작할 때 생성하고 세션 사이에도 유지한다.
 	std::unique_ptr<DecodeThread> m_decodeThread;
 
 	D3D11NvDecoder::FrameCallback m_frameCallback = nullptr;

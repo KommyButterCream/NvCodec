@@ -9,6 +9,7 @@
 #include <cudaD3D11.h>
 #include <bit> // for std::has_single_bit
 #include <new> // for std::bad_alloc
+#include <system_error> // for std::system_error
 #include <memory> // for std::make_unique
 #include <utility> // for std::move, std::exchange
 #include <cstdint> // for std::int32_t, std::uint8_t, std::uint32_t, std::uint64_t
@@ -328,8 +329,8 @@ bool D3D11NvDecoder_Impl::Initialize(
 
 bool D3D11NvDecoder_Impl::Destroy()
 {
-	// 워커 종료와 프레임 반납을 기다린 뒤 디코더 자원을 해제하고 세션을 정리한다.
-	// 워커가 처리 잠금을 사용할 수 있으므로 합류를 먼저 완료한다.
+	// 세션 작업과 프레임 반납을 기다린 뒤 디코더 자원을 해제하고 세션을 정리한다.
+	// 워커도 처리 잠금을 사용하므로 잠금을 얻기 전에 세션을 중지한다.
 	StopDecodeThread();
 
 	std::lock_guard<std::mutex> processingLock(m_processingMutex);
@@ -340,6 +341,12 @@ bool D3D11NvDecoder_Impl::Destroy()
 	m_inputQueue.reset();
 
 	WaitForFrameReturns();
+
+	// 이후 GPU 정리가 실패해도 이전 연결의 userData를 보관하지 않는다.
+	m_frameCallback = nullptr;
+	m_frameCallbackUserData = nullptr;
+	m_errorCallback = nullptr;
+	m_errorCallbackUserData = nullptr;
 
 	if (m_videoContextUnlockFailed)
 	{
@@ -367,9 +374,17 @@ bool D3D11NvDecoder_Impl::Destroy()
 	return true;
 }
 
+bool D3D11NvDecoder_Impl::Shutdown()
+{
+	// 최종 GPU 정리 실패로 Impl이 보존되더라도 워커는 남기지 않는다.
+	m_decodeThread.reset();
+
+	return Destroy();
+}
+
 bool D3D11NvDecoder_Impl::StartDecodeThread()
 {
-	// 워커 시작 전에 소유권과 콜백 구성을 확정한다.
+	// 최초 비동기 시작 시에만 워커를 생성하고 현재 세션의 큐를 연결한다.
 	if (IsFaulted() || m_sessionStarted)
 	{
 		return false;
@@ -386,38 +401,39 @@ bool D3D11NvDecoder_Impl::StartDecodeThread()
 
 	try
 	{
-		m_decodeThread = std::make_unique<DecodeThread>();
+		if (!m_decodeThread)
+		{
+			m_decodeThread = std::make_unique<DecodeThread>(*this);
+		}
+
+		if (m_decodeThread->StartSession(*m_inputQueue))
+		{
+			return true;
+		}
+
+		EnterFaultedState(NvDecErrorCode::DecoderFaulted, E_UNEXPECTED, "StartSession");
 	}
 	catch (const std::bad_alloc&)
 	{
 		EnterFaultedState(NvDecErrorCode::DecoderFaulted, E_OUTOFMEMORY, "Create DecodeThread");
-		DispatchPendingErrorNotifications();
-
-		return false;
 	}
-
-	if (!m_decodeThread->Initialize(m_inputQueue.get(), this))
+	catch (const std::system_error&)
 	{
-		m_decodeThread.reset();
-		EnterFaultedState(NvDecErrorCode::DecoderFaulted, E_FAIL, "Start DecodeThread");
-		DispatchPendingErrorNotifications();
-
-		return false;
+		EnterFaultedState(NvDecErrorCode::DecoderFaulted, E_FAIL, "Create DecodeThread");
 	}
 
-	return true;
+	DispatchPendingErrorNotifications();
+
+	return false;
 }
 
 void D3D11NvDecoder_Impl::StopDecodeThread()
 {
-	// 큐 대기를 해제하고 워커에 합류한 뒤 객체를 해제한다.
-	if (!m_decodeThread)
+	// 워커 스레드를 유지하고 현재 큐와 콜백 사용이 끝날 때까지 기다린다.
+	if (m_decodeThread)
 	{
-		return;
+		m_decodeThread->StopSession();
 	}
-
-	m_decodeThread->Shutdown();
-	m_decodeThread.reset();
 }
 
 bool D3D11NvDecoder_Impl::EnqueuePacket(const NvDecPacket& packet)
@@ -480,7 +496,8 @@ bool D3D11NvDecoder_Impl::Parse(
 		return false;
 	}
 
-	if (!m_decodeThread)
+	// 직접 Parse하는 세션도 첫 입력부터 콜백 구성을 고정한다.
+	if (!m_sessionStarted)
 	{
 		m_sessionStarted = true;
 	}
@@ -1970,10 +1987,6 @@ void D3D11NvDecoder_Impl::ResetSessionState()
 	}
 
 	// 자원 해제 성공 후 상태를 초기화한다. 최초 오류와 풀 세대는 보존한다.
-	m_frameCallback = nullptr;
-	m_frameCallbackUserData = nullptr;
-	m_errorCallback = nullptr;
-	m_errorCallbackUserData = nullptr;
 	m_sessionStarted = false;
 	m_config = {};
 	m_videoFormatDesc = {};

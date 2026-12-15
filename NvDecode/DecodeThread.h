@@ -1,31 +1,41 @@
 #pragma once
 
-#include "../../Core/Concurrency/ThreadBase.h"
+#include <condition_variable> // for std::condition_variable_any
+#include <mutex>              // for std::mutex
+#include <stop_token>         // for std::stop_token
+#include <thread>             // for std::jthread
 
 class D3D11NvDecoder_Impl;
 class DecodePacketQueue;
 
-// 패킷을 파싱하고 출력 프레임을 콜백에 전달하는 내부 워커다.
-// 콜백 밖에서도 사용할 프레임은 콜백 안에서 참조를 추가한다.
-class DecodeThread final : public Core::Concurrency::ThreadBase
+// 입력 큐의 압축 데이터를 디코딩하고 완성된 프레임을 콜백으로 전달한다.
+// 세션을 중지하면 워커 스레드는 대기 상태로 돌아가 다음 세션에서 재사용된다.
+class DecodeThread final
 {
 public:
-	DecodeThread();
-	~DecodeThread() override;
+    explicit DecodeThread(D3D11NvDecoder_Impl& decoder);
+    ~DecodeThread();
 
-	DecodeThread(const DecodeThread&) = delete;
-	DecodeThread& operator=(const DecodeThread&) = delete;
-	DecodeThread(DecodeThread&&) = delete;
-	DecodeThread& operator=(DecodeThread&&) = delete;
+    DecodeThread(const DecodeThread&) = delete;
+    DecodeThread& operator=(const DecodeThread&) = delete;
+    DecodeThread(DecodeThread&&) = delete;
+    DecodeThread& operator=(DecodeThread&&) = delete;
 
-public:
-	[[nodiscard]] bool Initialize(DecodePacketQueue* queue, D3D11NvDecoder_Impl* decoder);
-	void Shutdown();
-
-private:
-	void Run() override;
+    [[nodiscard]] bool StartSession(DecodePacketQueue& queue);
+    void StopSession();
 
 private:
-	DecodePacketQueue* m_inputQueue = nullptr;	// 디코딩 입력 큐
-	D3D11NvDecoder_Impl* m_decoder = nullptr;
+    void Run(std::stop_token stopToken);
+    void DecodeFrames(DecodePacketQueue& queue);
+
+private:
+    D3D11NvDecoder_Impl& m_decoder;
+    std::mutex m_mutex;
+    std::condition_variable_any m_sessionChanged;
+
+    // 워커가 이전 세션에 대한 접근을 마친 뒤에만 nullptr로 되돌린다.
+    DecodePacketQueue* m_inputQueue = nullptr;
+
+    // 마지막에 생성하고 가장 먼저 합류시켜 대기 객체의 수명을 보장한다.
+    std::jthread m_thread;
 };

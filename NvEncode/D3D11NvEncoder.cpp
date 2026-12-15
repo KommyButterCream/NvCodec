@@ -1,6 +1,4 @@
-﻿#include "pch.h"
-
-#include <cstdint> // for std::uint32_t
+﻿#include <cstdint> // for std::uint32_t
 #include "D3D11NvEncoder.h"
 
 #include <memory> // for std::make_unique

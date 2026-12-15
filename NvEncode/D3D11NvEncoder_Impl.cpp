@@ -1,6 +1,4 @@
-﻿#include "pch.h"
-
-#include <cstdint> // for std::int32_t, std::uint16_t, std::uint32_t, std::uint64_t, std::uint8_t
+﻿#include <cstdint> // for std::int32_t, std::uint16_t, std::uint32_t, std::uint64_t, std::uint8_t
 #include "D3D11NvEncoder_Impl.h"
 #include "D3D11NvEncoder.h"   // for NVENC_SHARED_INPUT_MUTEX_*
 
@@ -13,6 +11,7 @@
 #include "EncodeThread.h"
 #include "EncodeFrameMailbox.h"
 
+#include <system_error> // for std::system_error
 #include <new> // for std::bad_alloc
 #include <memory> // for std::make_unique, std::unique_ptr
 #include <stdexcept> // for std::length_error
@@ -105,7 +104,6 @@ bool D3D11NvEncoder_Impl::Initialize(
 
 		m_forceKeyFrame.store(false);
 		m_acceptingFrames.store(false);
-		m_completionStopping.store(false);
 
 		bool resourcesCreated = false;
 
@@ -272,28 +270,20 @@ bool D3D11NvEncoder_Impl::StartEncodeThread()
 			return false;
 		}
 
-		if (!CreateEncodeCompletionThread())
-		{
-			CheckHResult(E_FAIL, "CreateEncodeCompletionThread");
-			EnterFaultedState(NvEncErrorCode::EncoderFaulted);
-			StopEncodeThread();
-
-			return false;
-		}
-
-		m_encodeThread = std::make_unique<EncodeThread>();
+		m_encodeCompletionThread = std::make_unique<EncodeCompletionThread>(*this);
 		m_acceptingFrames.store(true);
-
-		if (!m_encodeThread->Initialize(m_inputMailbox.get(), this))
-		{
-			CheckHResult(E_FAIL, "EncodeThread.Initialize");
-			EnterFaultedState(NvEncErrorCode::EncoderFaulted);
-			StopEncodeThread();
-
-			return false;
-		}
+		m_encodeThread = std::make_unique<EncodeThread>(*m_inputMailbox, *this);
 
 		return true;
+	}
+	catch (const std::system_error&)
+	{
+		const HRESULT hr = E_FAIL;
+		CheckHResult(hr, "StartEncodeThread");
+		EnterFaultedState(NvEncErrorCode::EncoderFaulted, hr);
+		StopEncodeThread();
+
+		return false;
 	}
 	catch (const std::bad_alloc&)
 	{
@@ -310,7 +300,7 @@ void D3D11NvEncoder_Impl::StopEncodeThread()
 	// 입력을 닫고 제출 워커 합류, 출력 회수, 완료 워커 합류 순으로 종료한다. 호스트의 입력 호출은 먼저 끝나야 한다.
 	CloseInput();
 
-	// 워커 소멸자가 Shutdown을 수행하고 합류한 뒤 객체를 해제한다.
+	// 입력 대기를 깨운 뒤 jthread 소멸 시 제출 스레드가 합류한다.
 	m_encodeThread.reset();
 
 	// 제출이 끝나도 출력 회수를 위해 완료 워커는 유지한다.
@@ -322,7 +312,7 @@ void D3D11NvEncoder_Impl::StopEncodeThread()
 		}
 	}
 
-	DestroyEncodeCompletionThread();
+	m_encodeCompletionThread.reset();
 }
 
 bool D3D11NvEncoder_Impl::EnqueueFrame(const NvEncInputFrame& frame)
@@ -884,21 +874,6 @@ bool D3D11NvEncoder_Impl::CreateCompletionEvent(HANDLE& event)
 	return true;
 }
 
-bool D3D11NvEncoder_Impl::CreateEncodeCompletionThread()
-{
-	// 출력 완료 대기와 비트스트림 회수를 담당할 워커를 생성하고 시작한다.
-	m_encodeCompletionThread = std::make_unique<EncodeCompletionThread>();
-
-	if (!m_encodeCompletionThread->Initialize(this))
-	{
-		m_encodeCompletionThread.reset();
-
-		return false;
-	}
-
-	return true;
-}
-
 bool D3D11NvEncoder_Impl::IsInitialized() const noexcept
 {
 	// 마지막으로 생성하는 입력 메일박스와 세션으로 초기화 완료를 판단한다. 실행·정지 이력과는 별개다.
@@ -1186,22 +1161,22 @@ std::uint32_t D3D11NvEncoder_Impl::GetInputSlotIndex() const noexcept
 	return WrapRingIndex(m_inputSequence, m_encodeSlotCount);
 }
 
-bool D3D11NvEncoder_Impl::WaitForOutput()
+bool D3D11NvEncoder_Impl::WaitForOutput(std::stop_token stopToken)
 {
 	// 회수할 제출 슬롯이 생길 때까지 기다린다. GPU 완료 자체는 여기서 기다리지 않는다.
 	std::unique_lock<std::mutex> lock(m_pendingMutex);
 
 	m_pendingCondition.wait(
-		lock,
+		lock, stopToken,
 		[this]
 		{
-			return m_pendingFrameCount != 0 || IsFaulted() || m_completionStopping.load();
+			return m_pendingFrameCount != 0 || IsFaulted();
 		});
 
-	return !IsFaulted() && !m_completionStopping.load();
+	return !IsFaulted() && !stopToken.stop_requested();
 }
 
-bool D3D11NvEncoder_Impl::ProcessEncodeCompletion(HANDLE stopEvent)
+bool D3D11NvEncoder_Impl::ProcessEncodeCompletion(std::stop_token stopToken)
 {
 	// 다음 슬롯의 완료를 기다려 비트스트림을 회수하고 슬롯을 반납한 뒤 결과 콜백을 호출한다.
 	// 인코딩 결과를 가져올 슬롯 인덱스 획득
@@ -1213,7 +1188,7 @@ bool D3D11NvEncoder_Impl::ProcessEncodeCompletion(HANDLE stopEvent)
 	{
 		std::lock_guard<std::mutex> lock(m_pendingMutex);
 
-		if (IsFaulted() || m_completionStopping.load())
+		if (IsFaulted() || stopToken.stop_requested())
 		{
 			return false;
 		}
@@ -1235,7 +1210,7 @@ bool D3D11NvEncoder_Impl::ProcessEncodeCompletion(HANDLE stopEvent)
 	}
 
 	// 인코딩 완료 이벤트를 대기
-	const HRESULT waitResult = WaitForEncodeCompletion(slot, stopEvent);
+	const HRESULT waitResult = WaitForEncodeCompletion(slot, stopToken);
 	if (waitResult == S_FALSE)
 	{
 		return false;
@@ -1288,11 +1263,11 @@ bool D3D11NvEncoder_Impl::ProcessEncodeCompletion(HANDLE stopEvent)
 	return !IsFaulted();
 }
 
-HRESULT D3D11NvEncoder_Impl::WaitForEncodeCompletion(std::uint32_t slot, HANDLE stopEvent)
+HRESULT D3D11NvEncoder_Impl::WaitForEncodeCompletion(std::uint32_t slot, std::stop_token stopToken)
 {
 	// 비동기 모드에서 슬롯 완료 이벤트를 기다린다. 동기 모드의 완료 대기는 비트스트림 잠금에서 수행한다.
 	// 인코딩 완료 이벤트를 대기
-	if (IsFaulted() || m_completionStopping.load())
+	if (IsFaulted() || stopToken.stop_requested())
 	{
 		return S_FALSE;
 	}
@@ -1302,10 +1277,10 @@ HRESULT D3D11NvEncoder_Impl::WaitForEncodeCompletion(std::uint32_t slot, HANDLE 
 		return S_OK;
 	}
 
-	return WaitForDeviceEvent(GetCompletionEvent(slot), stopEvent, 5'000U);
+	return WaitForDeviceEvent(GetCompletionEvent(slot), stopToken, 5'000U);
 }
 
-HRESULT D3D11NvEncoder_Impl::WaitForDeviceEvent(HANDLE event, HANDLE stopEvent, std::uint32_t timeoutMilliseconds) const
+HRESULT D3D11NvEncoder_Impl::WaitForDeviceEvent(HANDLE event, std::stop_token stopToken, std::uint32_t timeoutMilliseconds) const
 {
 	// 제한 시간 안에서 완료 이벤트를 기다리며 정지·오류를 확인한다. 대기 중단은 S_FALSE로 구분한다.
 	if (!event)
@@ -1317,7 +1292,7 @@ HRESULT D3D11NvEncoder_Impl::WaitForDeviceEvent(HANDLE event, HANDLE stopEvent, 
 
 	for (;;)
 	{
-		if (IsFaulted() || m_completionStopping.load())
+		if (IsFaulted() || stopToken.stop_requested())
 		{
 			return S_FALSE;
 		}
@@ -1332,10 +1307,7 @@ HRESULT D3D11NvEncoder_Impl::WaitForDeviceEvent(HANDLE event, HANDLE stopEvent, 
 		}
 
 		const DWORD slice = static_cast<DWORD>(remaining < 10 ? remaining : 10);
-		HANDLE events[] = { stopEvent, event };
-		const DWORD result = stopEvent
-			? ::WaitForMultipleObjects(2, events, FALSE, slice)
-			: ::WaitForSingleObject(event, slice);
+		const DWORD result = ::WaitForSingleObject(event, slice);
 
 		if (result == WAIT_TIMEOUT)
 		{
@@ -1350,13 +1322,7 @@ HRESULT D3D11NvEncoder_Impl::WaitForDeviceEvent(HANDLE event, HANDLE stopEvent, 
 			return error != ERROR_SUCCESS ? HRESULT_FROM_WIN32(error) : E_FAIL;
 		}
 
-		if (stopEvent && result == WAIT_OBJECT_0)
-		{
-			// 중지 요청 처리
-			return S_FALSE;
-		}
-
-		if (result == WAIT_OBJECT_0 + (stopEvent ? 1U : 0U))
+		if (result == WAIT_OBJECT_0)
 		{
 			// 인코딩 완료 이벤트 수신 성공
 			return S_OK;
@@ -1607,7 +1573,7 @@ bool D3D11NvEncoder_Impl::DrainEncoder()
 
 	const HRESULT hr = WaitForDeviceEvent(
 		m_eosCompletionEvent,
-		nullptr,
+		{},
 		remainingMilliseconds());
 
 	if (hr == S_OK)
@@ -1627,23 +1593,6 @@ bool D3D11NvEncoder_Impl::DrainEncoder()
 	}
 
 	return false;
-}
-
-void D3D11NvEncoder_Impl::RequestCompletionStop()
-{
-	// 완료 워커의 정지 상태를 설정하고 출력 대기자를 깨운다.
-	{
-		std::lock_guard<std::mutex> lock(m_pendingMutex);
-		m_completionStopping.store(true);
-	}
-
-	m_pendingCondition.notify_all();
-}
-
-void D3D11NvEncoder_Impl::DestroyEncodeCompletionThread()
-{
-	// 완료 워커를 파괴한다. 소멸자가 대기를 깨우고 스레드 합류를 수행한다.
-	m_encodeCompletionThread.reset();
 }
 
 void D3D11NvEncoder_Impl::DestroyEncoderResources()

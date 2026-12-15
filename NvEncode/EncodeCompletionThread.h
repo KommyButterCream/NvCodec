@@ -1,21 +1,21 @@
 #pragma once
 
-#include "../../Core/Concurrency/ThreadBase.h"
+#include <stop_token> // for std::stop_token
+#include <thread> // for std::jthread
 
 class D3D11NvEncoder_Impl;
 
-class EncodeCompletionThread final : public Core::Concurrency::ThreadBase
+// 제출 순서대로 NVENC 완료를 기다리고 비트스트림을 회수한다.
+class EncodeCompletionThread final
 {
 public:
-	EncodeCompletionThread();
-	~EncodeCompletionThread();
+	explicit EncodeCompletionThread(D3D11NvEncoder_Impl& encoder);
 
-	bool Initialize(D3D11NvEncoder_Impl* encoder);
-	void Shutdown();
-
-private:
-	void Run() override;
+	EncodeCompletionThread(const EncodeCompletionThread&) = delete;
+	EncodeCompletionThread& operator=(const EncodeCompletionThread&) = delete;
 
 private:
-	D3D11NvEncoder_Impl* m_encoder = nullptr;
+	static void Run(std::stop_token stopToken, D3D11NvEncoder_Impl& encoder);
+
+	std::jthread m_thread;
 };

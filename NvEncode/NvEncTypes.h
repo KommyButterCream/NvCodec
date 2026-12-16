@@ -5,6 +5,9 @@
 // 저지연 H.264 High / CBR 설정이다. 변경하려면 종료 후 재초기화한다.
 struct NvEncConfig
 {
+	// 주기적인 IDR을 생략한다. 접속 및 복구 시 RequestKeyFrame으로 요청한다.
+	static constexpr std::uint32_t InfiniteGop = 0xFFFFFFFFU;
+
 	std::uint32_t width = 0;
 	std::uint32_t height = 0;
 
@@ -13,7 +16,8 @@ struct NvEncConfig
 	std::uint32_t frameRateDenominator = 1;
 	std::uint32_t averageBitrateBps = 5'000'000;
 
-	std::uint32_t gopLengthFrames = 60;   // 주기적 IDR 간격이다. 즉시 요청은 RequestKeyFrame을 사용한다
+	std::uint32_t gopLengthFrames = 60;   // IDR 간격 또는 InfiniteGop
+	std::uint32_t vbvBufferFrames = 1;    // 평균 프레임 단위의 VBV 비트 예산. 입력 슬롯 수와 무관하다.
 };
 
 // 공유 입력을 식별하는 정보다. 이 구조체 자체는 텍스처나 사용권을 소유하지 않는다.

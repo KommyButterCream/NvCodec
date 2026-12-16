@@ -25,25 +25,26 @@
 
 namespace
 {
+	static_assert(NvEncConfig::InfiniteGop == NVENC_INFINITE_GOPLENGTH);
+
 	inline std::uint32_t WrapRingIndex(std::uint32_t sequence, std::uint32_t bufferCount) noexcept
 	{
 		return sequence & (bufferCount - 1);
 	}
 
-	// 평균 비트레이트와 프레임률로 한 프레임 분량의 VBV 비트 수를 계산한다.
-	// 프레임별 출력 크기 변동을 줄이기 위한 저지연 설정이다.
-	std::uint32_t ComputeSingleFrameVbvBits(std::uint32_t bitrateBps, std::uint32_t fpsNum, std::uint32_t fpsDen)
+	// 검증된 프레임률로 한 프레임 예산을 구하고 NVENC의 32비트 필드 범위를 확인한다.
+	std::uint32_t ComputeVbvBits(const NvEncConfig& config) noexcept
 	{
-		if (bitrateBps == 0 || fpsNum == 0 || fpsDen == 0)
+		const auto frames = config.vbvBufferFrames;
+		const std::uint64_t bits = static_cast<std::uint64_t>(config.averageBitrateBps)
+			* config.frameRateDenominator / config.frameRateNumerator;
+
+		if (frames == 0 || bits > (std::numeric_limits<std::uint32_t>::max)() / frames)
 		{
 			return 0;
 		}
 
-		const std::uint64_t bits =
-			(static_cast<std::uint64_t>(bitrateBps) * static_cast<std::uint64_t>(fpsDen))
-			/ static_cast<std::uint64_t>(fpsNum);
-
-		return static_cast<std::uint32_t>(bits);
+		return bits == 0 ? 1U : static_cast<std::uint32_t>(bits * frames);
 	}
 }
 
@@ -466,6 +467,11 @@ bool D3D11NvEncoder_Impl::ValidateInitializeArguments(ID3D11Device* device, cons
 		return CheckHResult(E_INVALIDARG, "Initialize: encoding config");
 	}
 
+	if (ComputeVbvBits(config) == 0)
+	{
+		return CheckHResult(E_INVALIDARG, "Initialize: VBV buffer size");
+	}
+
 	return true;
 }
 
@@ -632,7 +638,7 @@ void D3D11NvEncoder_Impl::ApplyInitOnlyConfig(const NvEncConfig& config)
 	// 현재 회수 경로는 제출 순서대로 슬롯 하나의 출력을 처리한다.
 	m_nvencConfig.frameIntervalP = 1;
 
-	// 주기적 IDR을 사용한다.
+	// InfiniteGop에서도 명시적인 IDR 요청은 처리한다.
 	m_nvencConfig.gopLength = config.gopLengthFrames;
 	h264.idrPeriod = config.gopLengthFrames;
 	h264.enableIntraRefresh = 0;
@@ -656,7 +662,7 @@ void D3D11NvEncoder_Impl::ApplyInitOnlyConfig(const NvEncConfig& config)
 
 void D3D11NvEncoder_Impl::ApplyRateControlConfig(const NvEncConfig& config)
 {
-	// 프레임률과 CBR 비트레이트, 한 프레임 분량의 VBV를 설정하고 추가 품질 기능을 끈다.
+	// 프레임률과 CBR 비트레이트, VBV 예산을 설정한다.
 	m_initParameters.frameRateNum = config.frameRateNumerator;
 	m_initParameters.frameRateDen = config.frameRateDenominator;
 
@@ -665,9 +671,7 @@ void D3D11NvEncoder_Impl::ApplyRateControlConfig(const NvEncConfig& config)
 	rc.rateControlMode = NV_ENC_PARAMS_RC_CBR;
 	rc.averageBitRate = config.averageBitrateBps;
 	rc.maxBitRate = config.averageBitrateBps;
-	// 비트레이트와 FPS로 한 프레임 분량의 VBV를 계산한다.
-	const std::uint32_t bits = ComputeSingleFrameVbvBits(config.averageBitrateBps, config.frameRateNumerator, config.frameRateDenominator);
-	rc.vbvBufferSize = bits > 0U ? bits : 1U;
+	rc.vbvBufferSize = ComputeVbvBits(config);
 	rc.vbvInitialDelay = rc.vbvBufferSize;
 	rc.lowDelayKeyFrameScale = 1;
 	// 프리셋의 선택 기능을 명시적으로 비활성화한다.

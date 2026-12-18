@@ -21,19 +21,25 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v145</PlatformToolset>
+    <PlatformToolset>v143</PlatformToolset>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v145</PlatformToolset>
+    <PlatformToolset>v143</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <!-- VS2026에서도 시스템 기본 CUDA 버전과 무관하게 12.8 빌드 규칙을 사용한다. -->
+  <PropertyGroup>
+    <CudaToolkitDir>$(CUDA_PATH_V12_8)</CudaToolkitDir>
+    <CudaToolkitDir Condition="'$(CudaToolkitDir)' == ''">$(ProgramW6432)\NVIDIA GPU Computing Toolkit\CUDA\v12.8</CudaToolkitDir>
+    <CudaBuildRules>$(CudaToolkitDir)\extras\visual_studio_integration\MSBuildExtensions\CUDA 12.8</CudaBuildRules>
+  </PropertyGroup>
   <ImportGroup Label="ExtensionSettings">
-    <Import Project="$(VCTargetsPath)\BuildCustomizations\CUDA 13.5.props" />
+    <Import Project="$(CudaBuildRules).props" />
   </ImportGroup>
   <ImportGroup Label="Shared">
   </ImportGroup>
@@ -44,6 +50,19 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
+  <ItemDefinitionGroup>
+    <Link>
+      <!-- CUDA 정적 라이브러리가 요청하는 정적 CRT 대신 프로젝트의 /MD 또는 /MDd를 유지한다. -->
+      <IgnoreSpecificDefaultLibraries>LIBCMT.lib;%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
+      <AdditionalDependencies>nvcuvid.lib;nvencodeapi.lib;cuda.lib;cudart_static.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+    <CudaCompile>
+      <CudaRuntime>Static</CudaRuntime>
+      <CodeGeneration>compute_61,sm_61;compute_75,sm_75;compute_86,sm_86;compute_89,sm_89</CodeGeneration>
+      <AdditionalOptions>-std=c++20 -Wno-deprecated-gpu-targets %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalCompilerOptions>/utf-8</AdditionalCompilerOptions>
+    </CudaCompile>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <WarningLevel>Level4</WarningLevel>
@@ -59,13 +78,7 @@
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>$(CudaToolkitLibDir);../Nvidia Video Codec SDK\Library;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>nvcuvid.lib;nvencodeapi.lib;cuda.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
-    <CudaCompile>
-      <CodeGeneration>compute_75,sm_75;compute_89,sm_89</CodeGeneration>
-      <AdditionalOptions>-std=c++20 %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalCompilerOptions>/utf-8</AdditionalCompilerOptions>
-    </CudaCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
@@ -84,13 +97,7 @@
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>$(CudaToolkitLibDir);../Nvidia Video Codec SDK\Library;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>nvcuvid.lib;nvencodeapi.lib;cuda.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
-    <CudaCompile>
-      <CodeGeneration>compute_75,sm_75;compute_89,sm_89</CodeGeneration>
-      <AdditionalOptions>-std=c++20 %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalCompilerOptions>/utf-8</AdditionalCompilerOptions>
-    </CudaCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\NvDecode\D3D11NvDecoder.cpp" />
@@ -126,6 +133,6 @@
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
-    <Import Project="$(VCTargetsPath)\BuildCustomizations\CUDA 13.5.targets" />
+    <Import Project="$(CudaBuildRules).targets" />
   </ImportGroup>
 </Project>

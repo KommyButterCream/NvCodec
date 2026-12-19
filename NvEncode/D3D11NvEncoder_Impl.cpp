@@ -698,7 +698,7 @@ std::int32_t D3D11NvEncoder_Impl::GetCapabilityValue(GUID guidCodec, NV_ENC_CAPS
 		return 0;
 	}
 
-	NV_ENC_CAPS_PARAM capsParam = {NV_ENC_CAPS_PARAM_VER};
+	NV_ENC_CAPS_PARAM capsParam = { NV_ENC_CAPS_PARAM_VER };
 	capsParam.capsToQuery = capsToQuery;
 	std::int32_t value = 0;
 
@@ -1041,7 +1041,7 @@ bool D3D11NvEncoder_Impl::SubmitFrame(std::uint32_t encodeSlot, std::uint64_t fr
 	{
 		std::lock_guard<std::mutex> lock(m_pendingMutex);
 		// 제출 중 오류가 발생해도 수락된 입력은 종료 시 정리할 수 있게 기록한다.
-		m_slots[encodeSlot].m_pending = {frameId, true};
+		m_slots[encodeSlot].m_pending = { frameId, true };
 		++m_inputSequence;
 		++m_pendingFrameCount;
 	}
@@ -1737,7 +1737,7 @@ bool D3D11NvEncoder_Impl::CheckHResult(HRESULT result, const char* operation, Nv
 		return true;
 	}
 
-	RecordError({code, static_cast<std::int32_t>(result), 0, operation});
+	RecordError({ code, static_cast<std::int32_t>(result), 0, operation });
 
 	return false;
 }
@@ -1750,7 +1750,7 @@ bool D3D11NvEncoder_Impl::CheckNvEncodeApi(NVENCSTATUS result, const char* opera
 		return true;
 	}
 
-	RecordError({code, 0, static_cast<std::uint32_t>(result), operation});
+	RecordError({ code, 0, static_cast<std::uint32_t>(result), operation });
 
 	return false;
 }
@@ -1771,7 +1771,7 @@ void D3D11NvEncoder_Impl::EnterFaultedState(NvEncErrorCode errorCode, HRESULT de
 		// 원래 오류를 기록하지 않은 경우에만 보충
 		if (m_lastErrorInfo.code == NvEncErrorCode::None)
 		{
-			m_lastErrorInfo = {errorCode, static_cast<std::int32_t>(detail), 0, "EnterFaultedState"};
+			m_lastErrorInfo = { errorCode, static_cast<std::int32_t>(detail), 0, "EnterFaultedState" };
 
 			m_lastError.store(errorCode);
 		}

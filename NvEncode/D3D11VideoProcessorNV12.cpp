@@ -58,10 +58,10 @@ HRESULT D3D11VideoProcessorNV12::Initialize(
 	// 변환을 위한 Processor Context Desc 를 설정
 	D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc = {};
 	desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-	desc.InputFrameRate = {1, 1};
+	desc.InputFrameRate = { 1, 1 };
 	desc.InputWidth = width;
 	desc.InputHeight = height;
-	desc.OutputFrameRate = {1, 1};
+	desc.OutputFrameRate = { 1, 1 };
 	desc.OutputWidth = width;
 	desc.OutputHeight = height;
 	desc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
@@ -96,7 +96,7 @@ HRESULT D3D11VideoProcessorNV12::Initialize(
 	m_videoContext->VideoProcessorSetOutputColorSpace(m_processor.Get(), &colorSpace);
 
 	// Input, Output 에서 처리될 프레임의 ROI 를 설정
-	RECT rect = {0, 0, (LONG)width, (LONG)height};
+	RECT rect = { 0, 0, (LONG)width, (LONG)height };
 	m_videoContext->VideoProcessorSetStreamSourceRect(m_processor.Get(), 0, TRUE, &rect);
 	m_videoContext->VideoProcessorSetStreamDestRect(m_processor.Get(), 0, TRUE, &rect);
 	m_videoContext->VideoProcessorSetOutputTargetRect(m_processor.Get(), TRUE, &rect);

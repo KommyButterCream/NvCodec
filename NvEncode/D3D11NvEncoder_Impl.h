@@ -260,11 +260,11 @@ private:
 	// 스레드 제어 / 오류 상태
 	// =====================================================================
 	// 스레드 간 공유하는 제어 상태와 오류 분류
-	std::atomic<bool> m_forceKeyFrame{false};
-	std::atomic<bool> m_acceptingFrames{false};
-	std::atomic<NvEncErrorCode> m_lastError{NvEncErrorCode::None};
+	std::atomic<bool> m_forceKeyFrame{ false };
+	std::atomic<bool> m_acceptingFrames{ false };
+	std::atomic<NvEncErrorCode> m_lastError{ NvEncErrorCode::None };
 	NvEncErrorInfo m_lastErrorInfo = {};
-	std::atomic<bool> m_faulted{false};
+	std::atomic<bool> m_faulted{ false };
 
 	// =====================================================================
 	// 세션 구성 상태 / 입력 반납 콜백

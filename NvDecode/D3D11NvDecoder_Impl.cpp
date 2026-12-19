@@ -1164,13 +1164,13 @@ bool D3D11NvDecoder_Impl::CreateDecoder(const CUVIDEOFORMAT& format)
 {
 	// 검증된 포맷으로 디코더와 출력 풀을 처음 생성한다.
 	const VideoFormatDesc videoFormatDesc = {
-	    .m_codedWidth = format.coded_width,
-	    .m_codedHeight = format.coded_height,
-	    .m_maxCodedWidth = format.coded_width,
-	    .m_maxCodedHeight = format.coded_height,
-	    .m_outputWidth = static_cast<std::uint32_t>(format.display_area.right - format.display_area.left),
-	    .m_outputHeight = static_cast<std::uint32_t>(format.display_area.bottom - format.display_area.top),
-	    .m_decodeSurfaceCount = static_cast<std::uint32_t>(format.min_num_decode_surfaces),
+		.m_codedWidth = format.coded_width,
+		.m_codedHeight = format.coded_height,
+		.m_maxCodedWidth = format.coded_width,
+		.m_maxCodedHeight = format.coded_height,
+		.m_outputWidth = static_cast<std::uint32_t>(format.display_area.right - format.display_area.left),
+		.m_outputHeight = static_cast<std::uint32_t>(format.display_area.bottom - format.display_area.top),
+		.m_decodeSurfaceCount = static_cast<std::uint32_t>(format.min_num_decode_surfaces),
 	};
 
 	// Decoder 생성을 위한 파라메터 설정

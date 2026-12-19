@@ -5,6 +5,8 @@ VisualStudioVersion = 18.11.12328.437
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "NvCodec", "NvCodec\NvCodec.vcxproj", "{A074873B-B8AE-4415-BCD0-0ED579EA6DCB}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "D3D11Engine", "..\D3D11Engine\D3D11Engine\D3D11Engine.vcxproj", "{76B1211C-A9A1-44EB-82F1-45DC66214D89}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -15,6 +17,10 @@ Global
 		{A074873B-B8AE-4415-BCD0-0ED579EA6DCB}.Debug|x64.Build.0 = Debug|x64
 		{A074873B-B8AE-4415-BCD0-0ED579EA6DCB}.Release|x64.ActiveCfg = Release|x64
 		{A074873B-B8AE-4415-BCD0-0ED579EA6DCB}.Release|x64.Build.0 = Release|x64
+		{76B1211C-A9A1-44EB-82F1-45DC66214D89}.Debug|x64.ActiveCfg = Debug|x64
+		{76B1211C-A9A1-44EB-82F1-45DC66214D89}.Debug|x64.Build.0 = Debug|x64
+		{76B1211C-A9A1-44EB-82F1-45DC66214D89}.Release|x64.ActiveCfg = Release|x64
+		{76B1211C-A9A1-44EB-82F1-45DC66214D89}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

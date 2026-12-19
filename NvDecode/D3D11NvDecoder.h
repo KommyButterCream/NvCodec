@@ -1,15 +1,15 @@
-﻿#pragma once
+#pragma once
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include "NvDecTypes.h"
+
 #include <Windows.h>
 #include <d3d11.h>
 
 #include <cstdint> // for std::uint8_t, std::uint32_t, std::uint64_t
 #include <memory> // for std::unique_ptr
-
-#include "NvDecTypes.h"
 
 #ifndef D3D11_NVIDIA_DECODER_API
 #ifdef BUILD_D3D11_NVIDIA_CODEC_DLL
@@ -90,15 +90,15 @@ public:
 	// 주의: 게이트를 획득한 상태로 이 클래스의 어떤 함수도 호출하지 말 것.
 	// 게이트는 재귀 획득이 불가능해 데드락이 발생한다.
 	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool Initialize(
-		ID3D11Device* device,
-		const NvDecConfig& config,
-		ID3D11ImmediateContextGate* contextGate);
+	    ID3D11Device* device,
+	    const NvDecConfig& config,
+	    ID3D11ImmediateContextGate* contextGate);
 
 	// 기본 설정으로 초기화하는 짧은 형태.
 	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool Initialize(
-		ID3D11Device* device,
-		ID3D11ImmediateContextGate* contextGate,
-		bool sharedOutputTextureMode = false);
+	    ID3D11Device* device,
+	    ID3D11ImmediateContextGate* contextGate,
+	    bool sharedOutputTextureMode = false);
 
 	// 호스트 입력을 중단하고, 같은 스레드가 보유한 프레임은 먼저 반납한다.
 	// 다른 소비자는 Stop/Destroy의 완료를 기다리기 전에 보유 프레임을 반납해야 한다.
@@ -154,12 +154,12 @@ public:
 	// 같은 스레드가 보유한 프레임은 다음 Parse 전에 반납한다.
 	// 재설정이 반납을 기다릴 수 있으므로 장기 보유 시 다른 스레드에서 반납해야 한다.
 	[[nodiscard]] D3D11_NVIDIA_DECODER_API bool Parse(
-		const std::uint8_t* data,
-		std::uint32_t size,
-		std::uint64_t timestamp = 0,
-		bool endOfPicture = true,
-		bool endOfStream = false,
-		bool discontinuity = false);
+	    const std::uint8_t* data,
+	    std::uint32_t size,
+	    std::uint64_t timestamp = 0,
+	    bool endOfPicture = true,
+	    bool endOfStream = false,
+	    bool discontinuity = false);
 
 	// =====================================================================
 	// 프레임 수신

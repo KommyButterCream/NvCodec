@@ -1,11 +1,10 @@
-﻿#include "D3D11VideoProcessorNV12.h"
+#include "D3D11VideoProcessorNV12.h"
 
-#include "../../D3D11EngineInterface/ID3D11ImmediateContextGate.h"
+#include "../../D3D11Engine/Device/ID3D11ImmediateContextGate.h"
 
 #include <cstdint> // for std::int32_t, std::uint32_t
 #include <memory> // for std::make_unique
 #include <utility> // for std::move
-
 
 D3D11VideoProcessorNV12::D3D11VideoProcessorNV12() = default;
 
@@ -15,12 +14,12 @@ D3D11VideoProcessorNV12::~D3D11VideoProcessorNV12()
 }
 
 HRESULT D3D11VideoProcessorNV12::Initialize(
-	ID3D11Device* device,
-	ID3D11DeviceContext* context,
-	std::int32_t width,
-	std::int32_t height,
-	std::uint32_t slotCount,
-	ID3D11ImmediateContextGate* contextGate)
+    ID3D11Device* device,
+    ID3D11DeviceContext* context,
+    std::int32_t width,
+    std::int32_t height,
+    std::uint32_t slotCount,
+    ID3D11ImmediateContextGate* contextGate)
 {
 	// D3D11Texture BGRA 를 NV12 로 변환하는 D3D11VideoProcessor 를 초기화 한다.
 	if (!device || !context || width <= 0 || height <= 0 || slotCount == 0)
@@ -32,35 +31,37 @@ HRESULT D3D11VideoProcessorNV12::Initialize(
 
 	// 외부에서 받은 D3D11Device 와 D3D11DeviceContext 를 사용한다.
 	// ComPtr 대입으로 COM 참조를 보유한다.
-	m_D3D11Device = device;
-	m_D3D11Context = context;
+	m_d3d11Device = device;
+	m_d3d11Context = context;
 	m_contextGate = contextGate;
 
 	HRESULT hr = S_OK;
 
 	// D3D11 Video Device 획득
-	hr = m_D3D11Device->QueryInterface(IID_PPV_ARGS(m_videoDevice.ReleaseAndGetAddressOf()));
+	hr = m_d3d11Device->QueryInterface(IID_PPV_ARGS(m_videoDevice.ReleaseAndGetAddressOf()));
 	if (FAILED(hr))
 	{
 		Destroy();
+
 		return hr;
 	}
 
 	// D3D11 Video Context 획득
-	hr = m_D3D11Context->QueryInterface(IID_PPV_ARGS(m_videoContext.ReleaseAndGetAddressOf()));
+	hr = m_d3d11Context->QueryInterface(IID_PPV_ARGS(m_videoContext.ReleaseAndGetAddressOf()));
 	if (FAILED(hr))
 	{
 		Destroy();
+
 		return hr;
 	}
 
 	// 변환을 위한 Processor Context Desc 를 설정
 	D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc = {};
 	desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-	desc.InputFrameRate = { 1, 1 };
+	desc.InputFrameRate = {1, 1};
 	desc.InputWidth = width;
 	desc.InputHeight = height;
-	desc.OutputFrameRate = { 1, 1 };
+	desc.OutputFrameRate = {1, 1};
 	desc.OutputWidth = width;
 	desc.OutputHeight = height;
 	desc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
@@ -70,6 +71,7 @@ HRESULT D3D11VideoProcessorNV12::Initialize(
 	if (FAILED(hr))
 	{
 		Destroy();
+
 		return hr;
 	}
 
@@ -78,6 +80,7 @@ HRESULT D3D11VideoProcessorNV12::Initialize(
 	if (FAILED(hr))
 	{
 		Destroy();
+
 		return hr;
 	}
 
@@ -93,7 +96,7 @@ HRESULT D3D11VideoProcessorNV12::Initialize(
 	m_videoContext->VideoProcessorSetOutputColorSpace(m_processor.Get(), &colorSpace);
 
 	// Input, Output 에서 처리될 프레임의 ROI 를 설정
-	RECT rect = { 0, 0, (LONG)width, (LONG)height };
+	RECT rect = {0, 0, (LONG)width, (LONG)height};
 	m_videoContext->VideoProcessorSetStreamSourceRect(m_processor.Get(), 0, TRUE, &rect);
 	m_videoContext->VideoProcessorSetStreamDestRect(m_processor.Get(), 0, TRUE, &rect);
 	m_videoContext->VideoProcessorSetOutputTargetRect(m_processor.Get(), TRUE, &rect);
@@ -105,9 +108,9 @@ HRESULT D3D11VideoProcessorNV12::Initialize(
 }
 
 HRESULT D3D11VideoProcessorNV12::CreateTextureViews(
-	std::uint32_t slot,
-	ID3D11Texture2D* inputBGRA,
-	ID3D11Texture2D* outputNV12)
+    std::uint32_t slot,
+    ID3D11Texture2D* inputBGRA,
+    ID3D11Texture2D* outputNV12)
 {
 	// 외부의 BGRA, NV12 D3D11 Texture2D 를 입력받아
 	// BGRA -> NV12 변환을 하기 위한 View 를 생성한다.
@@ -130,10 +133,10 @@ HRESULT D3D11VideoProcessorNV12::CreateTextureViews(
 	inputDesc.Texture2D.ArraySlice = 0;
 
 	HRESULT hr = m_videoDevice->CreateVideoProcessorInputView(
-		inputBGRA,
-		m_videoProcessorEnum.Get(),
-		&inputDesc,
-		views.input.GetAddressOf());
+	    inputBGRA,
+	    m_videoProcessorEnum.Get(),
+	    &inputDesc,
+	    views.m_input.GetAddressOf());
 
 	if (FAILED(hr))
 	{
@@ -146,10 +149,10 @@ HRESULT D3D11VideoProcessorNV12::CreateTextureViews(
 	outputDesc.Texture2D.MipSlice = 0;
 
 	hr = m_videoDevice->CreateVideoProcessorOutputView(
-		outputNV12,
-		m_videoProcessorEnum.Get(),
-		&outputDesc,
-		views.output.GetAddressOf());
+	    outputNV12,
+	    m_videoProcessorEnum.Get(),
+	    &outputDesc,
+	    views.m_output.GetAddressOf());
 
 	if (FAILED(hr))
 	{
@@ -177,25 +180,19 @@ HRESULT D3D11VideoProcessorNV12::ConvertBGRAtoNV12(std::uint32_t slot)
 
 	const NV12ConvertSlotViews& views = m_views[slot];
 
-	if (!views.input || !views.output)
+	if (!views.m_input || !views.m_output)
 	{
 		return E_UNEXPECTED;
 	}
 
 	D3D11_VIDEO_PROCESSOR_STREAM stream = {};
 	stream.Enable = TRUE;
-	stream.pInputSurface = views.input.Get();
+	stream.pInputSurface = views.m_input.Get();
 
 	D3D11ImmediateContextGuard contextGuard(m_contextGate);
 
 	// BGRA -> NV12 텍스처 변환
-	return m_videoContext->VideoProcessorBlt(
-		m_processor.Get(),
-		views.output.Get(),
-		0,
-		1,
-		&stream
-	);
+	return m_videoContext->VideoProcessorBlt(m_processor.Get(), views.m_output.Get(), 0, 1, &stream);
 }
 
 void D3D11VideoProcessorNV12::Destroy()
@@ -207,7 +204,7 @@ void D3D11VideoProcessorNV12::Destroy()
 	m_videoProcessorEnum.Reset();
 	m_videoContext.Reset();
 	m_videoDevice.Reset();
-	m_D3D11Context.Reset();
-	m_D3D11Device.Reset();
+	m_d3d11Context.Reset();
+	m_d3d11Device.Reset();
 	m_contextGate = nullptr;
 }

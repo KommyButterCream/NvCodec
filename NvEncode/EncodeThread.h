@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <stop_token> // for std::stop_token
 #include <thread> // for std::jthread

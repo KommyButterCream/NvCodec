@@ -1,4 +1,4 @@
-﻿#include "EncodeFrameMailbox.h"
+#include "EncodeFrameMailbox.h"
 
 #include <mutex> // for std::lock_guard, std::unique_lock, std::mutex
 
@@ -100,10 +100,12 @@ EncodeFrameMailbox::InputFrame* EncodeFrameMailbox::AcquireReadFrame()
 	}
 
 	// 처리할 항목이 발생될 때 까지 대기한다.
-	m_inputCondition.wait(lock, [this]
-		{
-			return !m_running || m_hasPendingFrame;
-		});
+	m_inputCondition.wait(
+	    lock,
+	    [this]
+	    {
+		    return !m_running || m_hasPendingFrame;
+	    });
 
 	if (!m_running)
 	{

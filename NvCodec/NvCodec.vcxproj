@@ -131,6 +131,11 @@
     </CudaCompile>
     <ClInclude Include="..\NvDecode\ColorSpaceCuda.cuh" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\D3D11Engine\D3D11Engine\D3D11Engine.vcxproj">
+      <Project>{76b1211c-a9a1-44eb-82f1-45dc66214d89}</Project>
+    </ProjectReference>
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
     <Import Project="$(CudaBuildRules).targets" />

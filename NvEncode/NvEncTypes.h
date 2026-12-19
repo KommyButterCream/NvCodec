@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <cstdint> // for std::int32_t, std::int64_t, std::uint16_t, std::uint32_t, std::uint64_t, std::uint8_t
 

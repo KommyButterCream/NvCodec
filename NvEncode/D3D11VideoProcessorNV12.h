@@ -1,10 +1,10 @@
-﻿#pragma once
-
-#include <cstdint> // for std::int32_t, std::uint32_t
-#include <memory> // for std::unique_ptr
+#pragma once
 
 #include <d3d11.h>
 #include <wrl/client.h>
+
+#include <cstdint> // for std::int32_t, std::uint32_t
+#include <memory> // for std::unique_ptr
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
@@ -30,18 +30,15 @@ public:
 
 	// 주의 : 호출자가 contextGate 를 이미 획득한 상태로 호출해야 한다.
 	HRESULT Initialize(
-		ID3D11Device* device,
-		ID3D11DeviceContext* context,
-		std::int32_t width,
-		std::int32_t height,
-		std::uint32_t slotCount,
-		ID3D11ImmediateContextGate* contextGate);
+	    ID3D11Device* device,
+	    ID3D11DeviceContext* context,
+	    std::int32_t width,
+	    std::int32_t height,
+	    std::uint32_t slotCount,
+	    ID3D11ImmediateContextGate* contextGate);
 
 	// 외부에서 입력받은 input, output 텍스처의 View 를 생성
-	HRESULT CreateTextureViews(
-		std::uint32_t slot,
-		ID3D11Texture2D* inputBGRA,
-		ID3D11Texture2D* outputNV12);
+	HRESULT CreateTextureViews(std::uint32_t slot, ID3D11Texture2D* inputBGRA, ID3D11Texture2D* outputNV12);
 
 	HRESULT ConvertBGRAtoNV12(std::uint32_t slot);
 
@@ -51,13 +48,13 @@ private:
 	// BGRA->NV12 변환 input, output view 를 소유
 	struct NV12ConvertSlotViews
 	{
-		Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> input;
-		Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> output;
+		Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> m_input;
+		Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> m_output;
 	};
 
 private:
-	Microsoft::WRL::ComPtr<ID3D11Device> m_D3D11Device;
-	Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_D3D11Context;
+	Microsoft::WRL::ComPtr<ID3D11Device> m_d3d11Device;
+	Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_d3d11Context;
 	ID3D11ImmediateContextGate* m_contextGate = nullptr;
 
 	Microsoft::WRL::ComPtr<ID3D11VideoDevice> m_videoDevice;
@@ -69,4 +66,3 @@ private:
 	std::unique_ptr<NV12ConvertSlotViews[]> m_views;
 	std::uint32_t m_slotCount = 0;
 };
-

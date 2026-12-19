@@ -1,14 +1,17 @@
-﻿#include <cstdint> // for std::uint32_t, std::uint64_t
-
 #include "EncodeThread.h"
+
 #include "D3D11NvEncoder_Impl.h"
 #include "EncodeFrameMailbox.h"
 
+#include <cstdint> // for std::uint32_t, std::uint64_t
+#include <stop_token> // for std::stop_token
+
 EncodeThread::EncodeThread(EncodeFrameMailbox& mailbox, D3D11NvEncoder_Impl& encoder)
-	: m_thread([&mailbox, &encoder](std::stop_token stopToken)
-		{
-			Run(stopToken, mailbox, encoder);
-		})
+    : m_thread(
+          [&mailbox, &encoder](std::stop_token stopToken)
+          {
+	          Run(stopToken, mailbox, encoder);
+          })
 {
 }
 

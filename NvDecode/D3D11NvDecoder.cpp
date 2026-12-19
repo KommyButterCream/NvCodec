@@ -1,11 +1,12 @@
-﻿#include "D3D11NvDecoder.h"
+#include "D3D11NvDecoder.h"
+
 #include "D3D11NvDecoder_Impl.h"
 
 #include <cstdint> // for std::uint8_t, std::uint32_t, std::uint64_t
 #include <memory> // for std::make_unique
 
 D3D11NvDecoder::D3D11NvDecoder()
-	: m_impl(std::make_unique<D3D11NvDecoder_Impl>())
+    : m_impl(std::make_unique<D3D11NvDecoder_Impl>())
 {
 }
 
@@ -19,17 +20,17 @@ D3D11NvDecoder::~D3D11NvDecoder()
 }
 
 bool D3D11NvDecoder::Initialize(
-	ID3D11Device* device,
-	const NvDecConfig& config,
-	ID3D11ImmediateContextGate* contextGate)
+    ID3D11Device* device,
+    const NvDecConfig& config,
+    ID3D11ImmediateContextGate* contextGate)
 {
 	return m_impl->Initialize(device, config, contextGate);
 }
 
 bool D3D11NvDecoder::Initialize(
-	ID3D11Device* device,
-	ID3D11ImmediateContextGate* contextGate,
-	bool sharedOutputTextureMode)
+    ID3D11Device* device,
+    ID3D11ImmediateContextGate* contextGate,
+    bool sharedOutputTextureMode)
 {
 	NvDecConfig config = {};
 	config.sharedOutputTextureMode = sharedOutputTextureMode;
@@ -74,12 +75,12 @@ void D3D11NvDecoder::SetErrorCallback(ErrorCallback callback, void* userData)
 }
 
 bool D3D11NvDecoder::Parse(
-	const std::uint8_t* data,
-	std::uint32_t size,
-	std::uint64_t timestamp,
-	bool endOfPicture,
-	bool endOfStream,
-	bool discontinuity)
+    const std::uint8_t* data,
+    std::uint32_t size,
+    std::uint64_t timestamp,
+    bool endOfPicture,
+    bool endOfStream,
+    bool discontinuity)
 {
 	return m_impl->Parse(data, size, timestamp, endOfPicture, endOfStream, discontinuity);
 }
@@ -89,14 +90,14 @@ D3D11NvDecoder::Frame* D3D11NvDecoder::AcquireFrame()
 	return m_impl->AcquireFrame();
 }
 
-void D3D11NvDecoder::RetireFrame(const Frame& frame)
-{
-	m_impl->ReleaseFrame(&frame, true);
-}
-
 void D3D11NvDecoder::ReleaseFrame(Frame* frame)
 {
 	m_impl->ReleaseFrame(frame);
+}
+
+void D3D11NvDecoder::RetireFrame(const Frame& frame)
+{
+	m_impl->ReleaseFrame(&frame, true);
 }
 
 bool D3D11NvDecoder::RetainFrame(const Frame& frame)

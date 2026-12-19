@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <cstddef> // for std::size_t
 #include <cstdint> // for std::int32_t, std::uint8_t, std::uint32_t, std::uint64_t
@@ -38,13 +38,13 @@ struct NvDecErrorInfo
 // 입력 큐에 복사한 결과이며 비동기 디코딩의 성공 여부와는 별개다.
 enum class NvDecEnqueueResult : std::uint32_t
 {
-    Success = 0,       // 입력 큐에 복사 완료
-    QueueFull,         // 소비 중인 항목을 포함해 빈 자리가 없음
-    NotRunning,        // 입력 큐 미생성 또는 종료
-    InvalidPacket,     // 데이터가 없거나 크기가 0
-    PacketTooLarge,    // 설정 상한 또는 버퍼 표현 범위 초과
-    OutOfMemory,       // 버퍼 확장 실패
-    DecoderFaulted     // 디코더 오류 상태
+	Success = 0,       // 입력 큐에 복사 완료
+	QueueFull,         // 소비 중인 항목을 포함해 빈 자리가 없음
+	NotRunning,        // 입력 큐 미생성 또는 종료
+	InvalidPacket,     // 데이터가 없거나 크기가 0
+	PacketTooLarge,    // 설정 상한 또는 버퍼 표현 범위 초과
+	OutOfMemory,       // 버퍼 확장 실패
+	DecoderFaulted     // 디코더 오류 상태
 };
 
 // 압축 비트스트림 한 덩어리. 큐가 복사하므로 data는 등록 함수가 반환할 때까지만 유효하면 된다.

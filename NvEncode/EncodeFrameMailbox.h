@@ -1,9 +1,9 @@
-﻿#pragma once
-
-#include <mutex> // for std::mutex
-#include <condition_variable> // for std::condition_variable
+#pragma once
 
 #include "NvEncTypes.h"
+
+#include <condition_variable> // for std::condition_variable
+#include <mutex> // for std::mutex
 
 // Shared Pool 에서 최신 대기 입력 하나를 유지하고, 처리 중인 입력과 반납을 관리한다.
 // 공유 입력 풀을 처리한다. 인코더 풀이 아니다.

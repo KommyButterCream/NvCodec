@@ -1,21 +1,21 @@
-﻿#include <cstdint> // for std::uint32_t
 #include "D3D11NvEncoder.h"
-
-#include <memory> // for std::make_unique
 
 #include "D3D11NvEncoder_Impl.h"
 
+#include <cstdint> // for std::uint32_t
+#include <memory> // for std::make_unique
+
 D3D11NvEncoder::D3D11NvEncoder()
-	: m_impl(std::make_unique<D3D11NvEncoder_Impl>())
+    : m_impl(std::make_unique<D3D11NvEncoder_Impl>())
 {
 }
 
 D3D11NvEncoder::~D3D11NvEncoder() = default;
 
 bool D3D11NvEncoder::Initialize(
-	ID3D11Device* device,
-	const NvEncConfig& config,
-	ID3D11ImmediateContextGate* contextGate)
+    ID3D11Device* device,
+    const NvEncConfig& config,
+    ID3D11ImmediateContextGate* contextGate)
 {
 	return m_impl->Initialize(device, config, contextGate);
 }

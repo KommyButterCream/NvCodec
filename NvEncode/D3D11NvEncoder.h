@@ -1,14 +1,15 @@
-﻿#pragma once
+#pragma once
 
 #include <cstdint> // for std::uint32_t
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <Windows.h>
-#include <memory> // for std::unique_ptr
-
 #include "NvEncTypes.h"
+
+#include <Windows.h>
+
+#include <memory> // for std::unique_ptr
 
 #ifdef BUILD_D3D11_NVIDIA_CODEC_DLL
 #define D3D11_NVIDIA_ENCODER_API __declspec(dllexport)
@@ -20,11 +21,9 @@ struct ID3D11Device;
 class ID3D11ImmediateContextGate;
 class D3D11NvEncoder_Impl;
 
-
 // 생산자와 같은 단일 keyed mutex 키를 사용한다. 처리하지 않고 반납하는 입력도 허용한다.
 constexpr UINT64 NVENC_SHARED_INPUT_MUTEX_KEY = 0;
-constexpr DWORD  NVENC_SHARED_INPUT_MUTEX_TIMEOUT_MS = 100;
-
+constexpr DWORD NVENC_SHARED_INPUT_MUTEX_TIMEOUT_MS = 100;
 
 // 공유 텍스처를 입력받아 H.264 패킷을 비동기로 생성한다.
 // 캡처 사용권의 실제 반납과 네트워크 전송은 호스트가 담당한다.
@@ -48,7 +47,6 @@ public:
 	using EncodedPacketCallback = void (*)(const NvEncPacket& packet, void* userData);
 	using ErrorCallback = void (*)(NvEncErrorCode errorCode, void* userData);
 
-
 	// 생성 / 소멸
 	// 객체 메모리 할당 실패 시 std::bad_alloc 예외가 발생한다.
 	D3D11_NVIDIA_ENCODER_API D3D11NvEncoder();
@@ -66,9 +64,9 @@ public:
 	// 초기화 성공 후 공유 입력 풀과 콜백을 등록한다.
 	// 캡처 디바이스의 생성·종료와 네트워크 연결은 이 객체가 담당하지 않는다.
 	[[nodiscard]] D3D11_NVIDIA_ENCODER_API bool Initialize(
-		ID3D11Device* device,
-		const NvEncConfig& config,
-		ID3D11ImmediateContextGate* contextGate);
+	    ID3D11Device* device,
+	    const NvEncConfig& config,
+	    ID3D11ImmediateContextGate* contextGate);
 
 	// 모든 외부 API 호출을 끝낸 뒤 호출한다. 내부에서 StopEncodeThread를 수행한다.
 	// 워커와 콜백이 끝난 후 자원과 콜백 등록을 해제한다. 반복 호출할 수 있다.
@@ -79,7 +77,9 @@ public:
 	// 크기·포맷·샘플 구성이 일치하는 단일 mip·단일 keyed mutex 텍스처만 지원한다.
 	// 열린 COM 참조와 캡처 사용권은 별개다. 반납 콜백까지 사용권을 유지하고,
 	// 모든 입력을 회수한 뒤 캡처 풀을 교체하거나 종료한다.
-	[[nodiscard]] D3D11_NVIDIA_ENCODER_API bool RegisterSharedInputPool(const HANDLE* sharedHandles, std::uint32_t count);
+	[[nodiscard]] D3D11_NVIDIA_ENCODER_API bool RegisterSharedInputPool(
+	    const HANDLE* sharedHandles,
+	    std::uint32_t count);
 
 	// 공유 풀과 콜백 등록 후 제출·완료 워커를 시작한다. true는 워커 시작 성공이다.
 	[[nodiscard]] D3D11_NVIDIA_ENCODER_API bool StartEncodeThread();

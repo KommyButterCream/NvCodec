@@ -1,25 +1,25 @@
 #pragma once
 
-#include <cstdint> // for std::int32_t, std::uint32_t, std::uint64_t, std::uint8_t
-
 #include <d3d11.h>
 #include <wrl/client.h>
+
+#include <cstdint> // for std::int32_t, std::uint32_t, std::uint64_t, std::uint8_t
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <Windows.h>
-
-#include <dxgiformat.h>
-
-#include "../Nvidia Video Codec SDK/Interface/nvEncodeAPI.h"
 #include "NvEncTypes.h"
 
-#include <memory> // for std::unique_ptr
+#include "../Nvidia Video Codec SDK/Interface/nvEncodeAPI.h"
+
+#include <Windows.h>
+#include <dxgiformat.h>
+
 #include <atomic> // for std::atomic
+#include <condition_variable> // for std::condition_variable_any
+#include <memory> // for std::unique_ptr
 #include <mutex> // for std::mutex
 #include <stop_token> // for std::stop_token
-#include <condition_variable> // for std::condition_variable_any
 #include <vector> // for std::vector
 
 struct ID3D11Device;
@@ -53,10 +53,7 @@ public:
 	// =====================================================================
 	// 초기화 / 종료
 	// =====================================================================
-	bool Initialize(
-		ID3D11Device* device,
-		const NvEncConfig& config,
-		ID3D11ImmediateContextGate* contextGate);
+	bool Initialize(ID3D11Device* device, const NvEncConfig& config, ID3D11ImmediateContextGate* contextGate);
 	void Destroy();
 
 	// =====================================================================
@@ -111,30 +108,30 @@ private:
 	// =====================================================================
 	struct PendingFrame
 	{
-		std::uint64_t frameId = 0;
-		bool submitted = false;
+		std::uint64_t m_frameId = 0;
+		bool m_submitted = false;
 	};
 
 	// 한 번의 인코딩 제출에 사용하는 자원
 	// NVENC 핸들과 이벤트는 세션이 살아 있을 때 Impl 에서 명시적 해제
 	struct EncodeSlot
 	{
-		Microsoft::WRL::ComPtr<ID3D11Texture2D> bgraTexture; // 공유 입력을 복사해 보관하는 인코더 전용 BGRA 텍스처
-		Microsoft::WRL::ComPtr<ID3D11Texture2D> nv12Texture; // Video Processor 변환 결과이자 NVENC 인코딩 입력 텍스처
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> m_bgraTexture; // 공유 입력을 복사해 보관하는 인코더 전용 BGRA 텍스처
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> m_nv12Texture; // Video Processor 변환 결과이자 NVENC 인코딩 입력 텍스처
 
-		NV_ENC_REGISTERED_PTR registeredResource = nullptr; // NV12 텍스처를 NVENC에 등록한 핸들
-		NV_ENC_INPUT_PTR mappedInput = nullptr; // 등록 자원을 매핑해 얻는 제출용 핸들, 출력 회수 후 매핑 해제
-		NV_ENC_OUTPUT_PTR bitstream = nullptr; // 슬롯마다 재사용하는 NVENC 압축 출력 버퍼 핸들
+		NV_ENC_REGISTERED_PTR m_registeredResource = nullptr; // NV12 텍스처를 NVENC에 등록한 핸들
+		NV_ENC_INPUT_PTR m_mappedInput = nullptr; // 등록 자원을 매핑해 얻는 제출용 핸들, 출력 회수 후 매핑 해제
+		NV_ENC_OUTPUT_PTR m_bitstream = nullptr; // 슬롯마다 재사용하는 NVENC 압축 출력 버퍼 핸들
 
-		HANDLE completionEvent = nullptr; // 비동기 인코딩 완료를 알리는 이벤트, 동기 모드에서는 nullptr
-		PendingFrame pending = {}; // 현재 제출의 원본 프레임 ID와 출력 회수 전 점유 상태
+		HANDLE m_completionEvent = nullptr; // 비동기 인코딩 완료를 알리는 이벤트, 동기 모드에서는 nullptr
+		PendingFrame m_pending = {}; // 현재 제출의 원본 프레임 ID와 출력 회수 전 점유 상태
 	};
 
 	// 공유 텍스처를 인코딩 디바이스에서 연 결과
 	struct SharedInput
 	{
-		Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
-		Microsoft::WRL::ComPtr<IDXGIKeyedMutex> mutex;
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> m_texture;
+		Microsoft::WRL::ComPtr<IDXGIKeyedMutex> m_mutex;
 	};
 
 private:
@@ -199,7 +196,10 @@ private:
 	void ClearError();
 	void RecordError(const NvEncErrorInfo& error);
 	bool CheckHResult(HRESULT result, const char* operation, NvEncErrorCode code = NvEncErrorCode::EncoderFaulted);
-	bool CheckNvEncodeApi(NVENCSTATUS result, const char* operation, NvEncErrorCode code = NvEncErrorCode::EncoderFaulted);
+	bool CheckNvEncodeApi(
+	    NVENCSTATUS result,
+	    const char* operation,
+	    NvEncErrorCode code = NvEncErrorCode::EncoderFaulted);
 	void EnterFaultedState(NvEncErrorCode errorCode, HRESULT detail = E_FAIL);
 
 	// =====================================================================
@@ -212,8 +212,8 @@ private:
 	// =====================================================================
 	// 디바이스 / 컨텍스트 / NVENC 세션
 	// =====================================================================
-	Microsoft::WRL::ComPtr<ID3D11Device> m_D3D11Device;
-	Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_D3D11Context;
+	Microsoft::WRL::ComPtr<ID3D11Device> m_d3d11Device;
+	Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_d3d11Context;
 	ID3D11ImmediateContextGate* m_contextGate = nullptr;
 	void* m_encoderHandle = nullptr;
 	NV_ENCODE_API_FUNCTION_LIST m_nvenc = {};
@@ -229,8 +229,8 @@ private:
 	// 변환기 / 입력 및 인코딩 자원
 	// =====================================================================
 	std::unique_ptr<D3D11VideoProcessorNV12> m_converter;
-	std::unique_ptr<EncodeSlot[]> m_slots;			// 인코딩을 위한 리소스 풀
-	std::unique_ptr<SharedInput[]> m_sharedInputs;  // Shared Texture 접근, 복사를 위한 리소스 풀
+	std::unique_ptr<EncodeSlot[]> m_slots; // 인코딩을 위한 리소스 풀
+	std::unique_ptr<SharedInput[]> m_sharedInputs; // Shared Texture 접근, 복사를 위한 리소스 풀
 	std::vector<std::uint8_t> m_outputBytes;
 	std::uint32_t m_sharedInputCount = 0;
 
@@ -246,8 +246,8 @@ private:
 	// 프레임 타임스탬프 / 제출 및 회수 순서
 	// =====================================================================
 	std::uint64_t m_timestamp = 0;
-	std::uint32_t m_inputSequence = 0;  // 엔코드 스레드가 사용
-	std::uint32_t m_outputSequence = 0;	// 완료 스레드가 사용
+	std::uint32_t m_inputSequence = 0; // 엔코드 스레드가 사용
+	std::uint32_t m_outputSequence = 0; // 완료 스레드가 사용
 
 	// =====================================================================
 	// 제출 프레임 수 / 완료 대기 동기화
@@ -260,11 +260,11 @@ private:
 	// 스레드 제어 / 오류 상태
 	// =====================================================================
 	// 스레드 간 공유하는 제어 상태와 오류 분류
-	std::atomic<bool> m_forceKeyFrame{ false };
-	std::atomic<bool> m_acceptingFrames{ false };
-	std::atomic<NvEncErrorCode> m_lastError{ NvEncErrorCode::None };
+	std::atomic<bool> m_forceKeyFrame{false};
+	std::atomic<bool> m_acceptingFrames{false};
+	std::atomic<NvEncErrorCode> m_lastError{NvEncErrorCode::None};
 	NvEncErrorInfo m_lastErrorInfo = {};
-	std::atomic<bool> m_faulted{ false };
+	std::atomic<bool> m_faulted{false};
 
 	// =====================================================================
 	// 세션 구성 상태 / 입력 반납 콜백
@@ -287,4 +287,3 @@ private:
 	// =====================================================================
 	NvEncConfig m_userConfig = {};
 };
-

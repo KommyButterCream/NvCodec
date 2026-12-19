@@ -1,4 +1,4 @@
-﻿#include "DecodePacketQueue.h"
+#include "DecodePacketQueue.h"
 
 #include <algorithm> // for std::max
 #include <cstddef>   // for std::size_t
@@ -18,7 +18,10 @@ DecodePacketQueue::~DecodePacketQueue()
 	Shutdown();
 }
 
-bool DecodePacketQueue::Initialize(std::size_t packetCount, std::size_t initialPacketCapacity, std::size_t maxPacketSize)
+bool DecodePacketQueue::Initialize(
+    std::size_t packetCount,
+    std::size_t initialPacketCapacity,
+    std::size_t maxPacketSize)
 {
 	// 항목 배열과 초기 버퍼를 만들고 큐를 실행 상태로 전환
 	// 크기 검사 후 임시 자원을 만들고, 모두 성공하면 소유권을 넘긴다.
@@ -50,7 +53,7 @@ bool DecodePacketQueue::Initialize(std::size_t packetCount, std::size_t initialP
 
 		for (std::size_t index = 0; index < packetCount; ++index)
 		{
-			items[index].data.resize(initialPacketCapacity);
+			items[index].m_data.resize(initialPacketCapacity);
 		}
 
 		m_items = std::move(items);
@@ -106,10 +109,10 @@ NvDecEnqueueResult DecodePacketQueue::EnqueuePacket(const InputPacket& packet)
 		DecodePacketItem& item = m_items[m_writePos];
 
 		// 소비자가 보유한 항목에는 접근하지 않는다. 확장 실패 시 큐 순서도 유지한다.
-		if (packet.size > item.data.size())
+		if (packet.size > item.m_data.size())
 		{
 			// 저장 공간이 부족한 경우 기존 크기의 2배의 공간을 확보한다.
-			const std::size_t currentSize = item.data.size();
+			const std::size_t currentSize = item.m_data.size();
 			const std::size_t doubledSize = currentSize > m_maxPacketSize / 2 ? m_maxPacketSize : currentSize * 2;
 			const std::size_t newSize = (std::max)(packet.size, doubledSize);
 
@@ -117,7 +120,7 @@ NvDecEnqueueResult DecodePacketQueue::EnqueuePacket(const InputPacket& packet)
 			{
 				// 이전 패킷을 복사하지 않고 새 저장 공간으로 교체한다.
 				std::vector<std::uint8_t> buffer(newSize);
-				item.data.swap(buffer);
+				item.m_data.swap(buffer);
 			}
 			catch (const std::bad_alloc&)
 			{
@@ -130,9 +133,9 @@ NvDecEnqueueResult DecodePacketQueue::EnqueuePacket(const InputPacket& packet)
 		}
 
 		// 비트스트림 데이터를 복사하고 큐 상태를 업데이트 한다.
-		std::memcpy(item.data.data(), packet.data, packet.size);
-		item.size = packet.size;
-		item.timestamp = packet.timestamp;
+		std::memcpy(item.m_data.data(), packet.data, packet.size);
+		item.m_size = packet.size;
+		item.m_timestamp = packet.timestamp;
 
 		++m_queuedCount;
 		++m_writePos;
@@ -159,10 +162,12 @@ DecodePacketQueue::DecodePacketItem* DecodePacketQueue::AcquireReadPacket()
 		return nullptr;
 	}
 
-	m_packetReady.wait(lock, [this]
-		{
-			return !m_running || m_queuedCount > 0;
-		});
+	m_packetReady.wait(
+	    lock,
+	    [this]
+	    {
+		    return !m_running || m_queuedCount > 0;
+	    });
 
 	if (!m_running)
 	{
@@ -190,8 +195,8 @@ void DecodePacketQueue::ReleaseReadPacket()
 
 	// vector를 축소하지 않아 같은 크기의 후속 패킷은 재할당 없이 받는다.
 	// 유효 데이터 길이만 0 으로 초기화한다.
-	item.size = 0;
-	item.timestamp = 0;
+	item.m_size = 0;
+	item.m_timestamp = 0;
 
 	m_hasHeldPacket = false;
 

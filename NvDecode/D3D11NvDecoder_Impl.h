@@ -1,25 +1,25 @@
-﻿#pragma once
+#pragma once
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <Windows.h>
-#include <wrl/client.h>
-#include <cuda_runtime_api.h>
-#include <d3d11.h>
-#include <dxgi.h>
-
-#include "../Nvidia Video Codec SDK/include/NvDecoder/nvcuvid.h"
-#include "../Nvidia Video Codec SDK/include/NvDecoder/cuviddec.h"
-
 #include "D3D11NvDecoder.h"
 #include "NvDecTypes.h"
 
+#include <cuda_runtime_api.h>
+#include "../Nvidia Video Codec SDK/include/NvDecoder/nvcuvid.h"
+#include "../Nvidia Video Codec SDK/include/NvDecoder/cuviddec.h"
+
+#include <Windows.h>
+#include <wrl/client.h>
+#include <d3d11.h>
+#include <dxgi.h>
+
+#include <array> // for std::array
 #include <atomic> // for std::atomic_bool
 #include <condition_variable> // for std::condition_variable
-#include <cstdint> // for std::int32_t, std::uint8_t, std::uint32_t, std::uint64_t
-#include <array> // for std::array
 #include <cstddef> // for std::size_t
+#include <cstdint> // for std::int32_t, std::uint8_t, std::uint32_t, std::uint64_t
 #include <memory> // for std::unique_ptr
 #include <mutex> // for std::mutex
 #include <source_location> // for std::source_location
@@ -48,10 +48,7 @@ public:
 	// =====================================================================
 	// 초기화 / 종료
 	// =====================================================================
-	bool Initialize(
-		ID3D11Device* device,
-		const NvDecConfig& config,
-		ID3D11ImmediateContextGate* contextGate);
+	bool Initialize(ID3D11Device* device, const NvDecConfig& config, ID3D11ImmediateContextGate* contextGate);
 	bool Destroy();
 	bool Shutdown();
 
@@ -76,12 +73,12 @@ public:
 	// 비트스트림 디코딩
 	// =====================================================================
 	bool Parse(
-		const std::uint8_t* data,
-		std::uint32_t size,
-		std::uint64_t timestamp,
-		bool endOfPicture,
-		bool endOfStream,
-		bool discontinuity);
+	    const std::uint8_t* data,
+	    std::uint32_t size,
+	    std::uint64_t timestamp,
+	    bool endOfPicture,
+	    bool endOfStream,
+	    bool discontinuity);
 
 	// =====================================================================
 	// 프레임 수신
@@ -121,30 +118,30 @@ private:
 	// =====================================================================
 	struct VideoFormatDesc
 	{
-		std::uint32_t codedWidth = 0;
-		std::uint32_t codedHeight = 0;
-		std::uint32_t maxCodedWidth = 0;
-		std::uint32_t maxCodedHeight = 0;
-		std::uint32_t outputWidth = 0;
-		std::uint32_t outputHeight = 0;
-		std::uint32_t decodeSurfaceCount = 0;
+		std::uint32_t m_codedWidth = 0;
+		std::uint32_t m_codedHeight = 0;
+		std::uint32_t m_maxCodedWidth = 0;
+		std::uint32_t m_maxCodedHeight = 0;
+		std::uint32_t m_outputWidth = 0;
+		std::uint32_t m_outputHeight = 0;
+		std::uint32_t m_decodeSurfaceCount = 0;
 	};
 
 	struct DecodeOutputSlot
 	{
-		Microsoft::WRL::ComPtr<ID3D11Texture2D> bgraTexture; // BGRA 출력 텍스처 소유
-		Microsoft::WRL::ComPtr<IDXGIKeyedMutex> keyedMutex;  // 공유 텍스처 접근권 동기화
-															 
-		CUgraphicsResource cudaResource = nullptr;			 // 텍스처의 CUDA interop 등록
-		CUsurfObject surface = 0;							 // 매핑된 출력 배열을 참조하는 surface
-		bool cudaMapped = false;							 // CUDA 매핑 해제 요청이 필요한 상태
-		bool gpuWorkPending = false;						 // 스트림 작업의 완료 확인이 필요한 상태
-		CUdeviceptr decodedFrame = 0;						 // 반납 전까지 유지할 NVDEC 입력 매핑
-		bool keyedMutexHeld = false;						 // 아직 반납하지 않은 공유 출력 접근권
-															 
-		Frame frame = {};									 // 텍스처를 빌려주는 프레임 정보
-		bool retired = false;								 // 오류 발생 시 슬롯 재사용 금지 플래그
-		std::uint32_t referenceCount = 0;					 // m_frameMutex로 보호하는 외부 참조 수
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> m_bgraTexture; // BGRA 출력 텍스처 소유
+		Microsoft::WRL::ComPtr<IDXGIKeyedMutex> m_keyedMutex;  // 공유 텍스처 접근권 동기화
+
+		CUgraphicsResource m_cudaResource = nullptr;    // 텍스처의 CUDA interop 등록
+		CUsurfObject m_surface = 0;        // 매핑된 출력 배열을 참조하는 surface
+		bool m_cudaMapped = false;        // CUDA 매핑 해제 요청이 필요한 상태
+		bool m_gpuWorkPending = false;       // 스트림 작업의 완료 확인이 필요한 상태
+		CUdeviceptr m_decodedFrame = 0;       // 반납 전까지 유지할 NVDEC 입력 매핑
+		bool m_keyedMutexHeld = false;       // 아직 반납하지 않은 공유 출력 접근권
+
+		Frame m_frame = {};          // 텍스처를 빌려주는 프레임 정보
+		bool m_retired = false;         // 오류 발생 시 슬롯 재사용 금지 플래그
+		std::uint32_t m_referenceCount = 0;      // m_frameMutex로 보호하는 외부 참조 수
 	};
 
 private:
@@ -186,15 +183,9 @@ private:
 	// 출력 프레임 생성 / 변환
 	// =====================================================================
 	std::int32_t OnPictureDisplay(CUVIDPARSERDISPINFO* displayInfo);
-	bool ConvertDecodedFrameToOutput(
-		std::uint32_t slot,
-		CUdeviceptr decodedFrame,
-		std::size_t sourcePitch);
+	bool ConvertDecodedFrameToOutput(std::uint32_t slot, CUdeviceptr decodedFrame, std::size_t sourcePitch);
 
-	bool ConvertFrameToSurface(
-		CUsurfObject destinationSurface,
-		CUdeviceptr decodedFrame,
-		std::size_t sourcePitch);
+	bool ConvertFrameToSurface(CUsurfObject destinationSurface, CUdeviceptr decodedFrame, std::size_t sourcePitch);
 
 	// =====================================================================
 	// 출력 접근 정리
@@ -229,28 +220,28 @@ private:
 	void RecordError(const NvDecErrorInfo& error);
 
 	bool CheckHResult(
-		HRESULT result,
-		const char* operation = nullptr,
-		NvDecErrorCode code = NvDecErrorCode::DecoderFaulted,
-		std::source_location location = std::source_location::current());
+	    HRESULT result,
+	    const char* operation = nullptr,
+	    NvDecErrorCode code = NvDecErrorCode::DecoderFaulted,
+	    std::source_location location = std::source_location::current());
 
 	bool CheckCudaResult(
-		CUresult result,
-		const char* operation = nullptr,
-		NvDecErrorCode code = NvDecErrorCode::DecoderFaulted,
-		std::source_location location = std::source_location::current());
+	    CUresult result,
+	    const char* operation = nullptr,
+	    NvDecErrorCode code = NvDecErrorCode::DecoderFaulted,
+	    std::source_location location = std::source_location::current());
 
 	bool CheckCudaRuntimeResult(
-		cudaError_t result,
-		const char* operation,
-		NvDecErrorCode code = NvDecErrorCode::DisplayFailed,
-		std::source_location location = std::source_location::current());
+	    cudaError_t result,
+	    const char* operation,
+	    NvDecErrorCode code = NvDecErrorCode::DisplayFailed,
+	    std::source_location location = std::source_location::current());
 
 	void EnterFaultedState(
-		NvDecErrorCode errorCode,
-		HRESULT detail = E_FAIL,
-		const char* operation = nullptr,
-		std::source_location location = std::source_location::current());
+	    NvDecErrorCode errorCode,
+	    HRESULT detail = E_FAIL,
+	    const char* operation = nullptr,
+	    std::source_location location = std::source_location::current());
 
 	// =====================================================================
 	// 사용자 콜백 통지

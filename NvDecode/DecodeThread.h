@@ -13,29 +13,29 @@ class DecodePacketQueue;
 class DecodeThread final
 {
 public:
-    explicit DecodeThread(D3D11NvDecoder_Impl& decoder);
-    ~DecodeThread();
+	explicit DecodeThread(D3D11NvDecoder_Impl& decoder);
+	~DecodeThread();
 
-    DecodeThread(const DecodeThread&) = delete;
-    DecodeThread& operator=(const DecodeThread&) = delete;
-    DecodeThread(DecodeThread&&) = delete;
-    DecodeThread& operator=(DecodeThread&&) = delete;
+	DecodeThread(const DecodeThread&) = delete;
+	DecodeThread& operator=(const DecodeThread&) = delete;
+	DecodeThread(DecodeThread&&) = delete;
+	DecodeThread& operator=(DecodeThread&&) = delete;
 
-    [[nodiscard]] bool StartSession(DecodePacketQueue& queue);
-    void StopSession();
-
-private:
-    void Run(std::stop_token stopToken);
-    void DecodeFrames(DecodePacketQueue& queue);
+	[[nodiscard]] bool StartSession(DecodePacketQueue& queue);
+	void StopSession();
 
 private:
-    D3D11NvDecoder_Impl& m_decoder;
-    std::mutex m_mutex;
-    std::condition_variable_any m_sessionChanged;
+	void Run(std::stop_token stopToken);
+	void DecodeFrames(DecodePacketQueue& queue);
 
-    // 워커가 이전 세션에 대한 접근을 마친 뒤에만 nullptr로 되돌린다.
-    DecodePacketQueue* m_inputQueue = nullptr;
+private:
+	D3D11NvDecoder_Impl& m_decoder;
+	std::mutex m_mutex;
+	std::condition_variable_any m_sessionChanged;
 
-    // 마지막에 생성하고 가장 먼저 합류시켜 대기 객체의 수명을 보장한다.
-    std::jthread m_thread;
+	// 워커가 이전 세션에 대한 접근을 마친 뒤에만 nullptr로 되돌린다.
+	DecodePacketQueue* m_inputQueue = nullptr;
+
+	// 마지막에 생성하고 가장 먼저 합류시켜 대기 객체의 수명을 보장한다.
+	std::jthread m_thread;
 };

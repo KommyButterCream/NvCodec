@@ -59,7 +59,7 @@ public:
 	// =====================================================================
 	// 공유 입력 풀 등록
 	// =====================================================================
-	bool RegisterSharedInputPool(const HANDLE* sharedHandles, std::uint32_t count);
+	bool RegisterTexturePool(const HANDLE* sharedHandles, std::uint32_t count);
 
 	// =====================================================================
 	// 인코드 스레드 제어
@@ -187,7 +187,7 @@ private:
 	void DestroyEncoder();
 	void DestroyBGRAToNV12Converter();
 	void DestroyEncodeSlots();
-	void UnregisterSharedInputPool();
+	void UnregisterTexturePool();
 
 	// =====================================================================
 	// 오류 기록 / 결과 확인

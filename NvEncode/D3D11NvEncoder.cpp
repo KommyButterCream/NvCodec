@@ -25,9 +25,9 @@ void D3D11NvEncoder::Destroy()
 	m_impl->Destroy();
 }
 
-bool D3D11NvEncoder::RegisterSharedInputPool(const HANDLE* sharedHandles, std::uint32_t count)
+bool D3D11NvEncoder::RegisterTexturePool(const HANDLE* sharedHandles, std::uint32_t count)
 {
-	return m_impl->RegisterSharedInputPool(sharedHandles, count);
+	return m_impl->RegisterTexturePool(sharedHandles, count);
 }
 
 bool D3D11NvEncoder::StartEncodeThread()

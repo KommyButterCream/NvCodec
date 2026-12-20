@@ -163,7 +163,7 @@ void D3D11NvEncoder_Impl::Destroy()
 	m_acceptingFrames.store(false);
 }
 
-bool D3D11NvEncoder_Impl::RegisterSharedInputPool(const HANDLE* sharedHandles, std::uint32_t count)
+bool D3D11NvEncoder_Impl::RegisterTexturePool(const HANDLE* sharedHandles, std::uint32_t count)
 {
 	// 공유 텍스처를 열고 규격을 검사한 뒤 입력 목록을 교체한다. 실패하면 기존 목록을 유지한다.
 	if (m_sessionStarted || m_encodeThread || IsFaulted())
@@ -177,7 +177,7 @@ bool D3D11NvEncoder_Impl::RegisterSharedInputPool(const HANDLE* sharedHandles, s
 	{
 		if (!sharedHandles || count == 0 || !m_encoderHandle || !m_d3d11Device || !m_slots || !m_slots[0].m_bgraTexture)
 		{
-			return CheckHResult(E_INVALIDARG, "RegisterSharedInputPool", NvEncErrorCode::SharedInputFailed);
+			return CheckHResult(E_INVALIDARG, "RegisterTexturePool", NvEncErrorCode::SharedInputFailed);
 		}
 
 		Microsoft::WRL::ComPtr<ID3D11Device1> device1;
@@ -197,7 +197,7 @@ bool D3D11NvEncoder_Impl::RegisterSharedInputPool(const HANDLE* sharedHandles, s
 		{
 			if (!sharedHandles[i] || sharedHandles[i] == INVALID_HANDLE_VALUE)
 			{
-				return CheckHResult(E_INVALIDARG, "RegisterSharedInputPool", NvEncErrorCode::SharedInputFailed);
+				return CheckHResult(E_INVALIDARG, "RegisterTexturePool", NvEncErrorCode::SharedInputFailed);
 			}
 
 			// 생산자가 만든 공유 텍스처를 인코더 디바이스에서 연다. 새 텍스처를 복제하지 않는다.
@@ -218,7 +218,7 @@ bool D3D11NvEncoder_Impl::RegisterSharedInputPool(const HANDLE* sharedHandles, s
 
 			if (!compatible)
 			{
-				return CheckHResult(E_INVALIDARG, "RegisterSharedInputPool", NvEncErrorCode::SharedInputFailed);
+				return CheckHResult(E_INVALIDARG, "RegisterTexturePool", NvEncErrorCode::SharedInputFailed);
 			}
 
 			// 생산자와 공유 텍스처 접근을 동기화할 keyed mutex를 얻는다.
@@ -237,7 +237,7 @@ bool D3D11NvEncoder_Impl::RegisterSharedInputPool(const HANDLE* sharedHandles, s
 	}
 	catch (const std::bad_alloc&)
 	{
-		return CheckHResult(E_OUTOFMEMORY, "RegisterSharedInputPool", NvEncErrorCode::SharedInputFailed);
+		return CheckHResult(E_OUTOFMEMORY, "RegisterTexturePool", NvEncErrorCode::SharedInputFailed);
 	}
 }
 
@@ -1587,7 +1587,7 @@ void D3D11NvEncoder_Impl::DestroyEncoderResources()
 	// 세션 정리가 끝날 때까지 입력 텍스처의 COM 참조를 유지한다.
 	DestroyBGRAToNV12Converter();
 	DestroyEncodeSlots();
-	UnregisterSharedInputPool();
+	UnregisterTexturePool();
 }
 
 void D3D11NvEncoder_Impl::ReleaseSlotNvEncResources(EncodeSlot& slot)
@@ -1685,7 +1685,7 @@ void D3D11NvEncoder_Impl::DestroyEncodeSlots()
 	m_outputSequence = 0;
 }
 
-void D3D11NvEncoder_Impl::UnregisterSharedInputPool()
+void D3D11NvEncoder_Impl::UnregisterTexturePool()
 {
 	// 인코더가 열어 둔 공유 텍스처와 keyed mutex 참조를 해제한다. 생산자의 원본 핸들은 닫지 않는다.
 	m_sharedInputs.reset();

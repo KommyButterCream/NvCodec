@@ -77,7 +77,7 @@ public:
 	// 크기·포맷·샘플 구성이 일치하는 단일 mip·단일 keyed mutex 텍스처만 지원한다.
 	// 열린 COM 참조와 캡처 사용권은 별개다. 반납 콜백까지 사용권을 유지하고,
 	// 모든 입력을 회수한 뒤 캡처 풀을 교체하거나 종료한다.
-	[[nodiscard]] D3D11_NVIDIA_ENCODER_API bool RegisterSharedInputPool(
+	[[nodiscard]] D3D11_NVIDIA_ENCODER_API bool RegisterTexturePool(
 	    const HANDLE* sharedHandles,
 	    std::uint32_t count);
 

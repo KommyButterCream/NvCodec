@@ -1,22 +1,20 @@
 #pragma once
 
-#include <d3d11.h>
-#include <wrl/client.h>
-
-#include <cstdint> // for std::int32_t, std::uint32_t, std::uint64_t, std::uint8_t
-
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include "NvEncTypes.h"
 
-#include "../Nvidia Video Codec SDK/Interface/nvEncodeAPI.h"
+#include <nvEncodeAPI.h>
 
 #include <Windows.h>
+#include <d3d11.h>
 #include <dxgiformat.h>
+#include <wrl/client.h>
 
 #include <atomic> // for std::atomic
 #include <condition_variable> // for std::condition_variable_any
+#include <cstdint> // for std::int32_t, std::uint32_t, std::uint64_t, std::uint8_t
 #include <memory> // for std::unique_ptr
 #include <mutex> // for std::mutex
 #include <stop_token> // for std::stop_token

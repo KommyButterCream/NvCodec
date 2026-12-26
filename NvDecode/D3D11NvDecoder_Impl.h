@@ -7,8 +7,8 @@
 #include "NvDecTypes.h"
 
 #include <cuda_runtime_api.h>
-#include "../Nvidia Video Codec SDK/include/NvDecoder/nvcuvid.h"
-#include "../Nvidia Video Codec SDK/include/NvDecoder/cuviddec.h"
+#include <nvcuvid.h>
+#include <cuviddec.h>
 
 #include <Windows.h>
 #include <wrl/client.h>

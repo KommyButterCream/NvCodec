@@ -50,8 +50,21 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
+  <Target Name="ValidateVideoCodecSdk" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(NV_CODEC_SDK_PATH)' == ''"
+           Text="NVIDIA Video Codec SDK 루트를 NV_CODEC_SDK_PATH에 설정하세요. README.md를 참고하세요." />
+    <ItemGroup>
+      <VideoCodecSdkFile Include="$(NV_CODEC_SDK_PATH)\Interface\nvEncodeAPI.h;$(NV_CODEC_SDK_PATH)\Interface\nvcuvid.h;$(NV_CODEC_SDK_PATH)\Interface\cuviddec.h" />
+      <VideoCodecSdkFile Include="$(NV_CODEC_SDK_PATH)\Lib\win\x64\nvencodeapi.lib;$(NV_CODEC_SDK_PATH)\Lib\win\x64\nvcuvid.lib" />
+    </ItemGroup>
+    <Error Condition="!Exists('%(VideoCodecSdkFile.Identity)')" Text="SDK 파일을 찾을 수 없습니다. %(VideoCodecSdkFile.Identity)" />
+  </Target>
   <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(NV_CODEC_SDK_PATH)\Interface;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
     <Link>
+      <AdditionalLibraryDirectories>$(CudaToolkitLibDir);$(NV_CODEC_SDK_PATH)\Lib\win\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <!-- CUDA 정적 라이브러리가 요청하는 정적 CRT 대신 프로젝트의 /MD 또는 /MDd를 유지한다. -->
       <IgnoreSpecificDefaultLibraries>LIBCMT.lib;%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
       <AdditionalDependencies>nvcuvid.lib;nvencodeapi.lib;cuda.lib;cudart_static.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -77,7 +90,6 @@
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(CudaToolkitLibDir);../Nvidia Video Codec SDK\Library;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -96,7 +108,6 @@
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(CudaToolkitLibDir);../Nvidia Video Codec SDK\Library;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>

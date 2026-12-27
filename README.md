@@ -2,6 +2,14 @@
 
 **English** · [한국어](README.ko.md)
 
+![C++20](https://img.shields.io/badge/C%2B%2B20-00599C?style=flat-square&logo=cplusplus&logoColor=white)
+![Direct3D 11](https://img.shields.io/badge/Direct3D%2011-107C41?style=flat-square)
+![CUDA 12.8](https://img.shields.io/badge/CUDA%2012.8-547B0C?style=flat-square&logo=nvidia&logoColor=white)
+![NVENC](https://img.shields.io/badge/NVENC-547B0C?style=flat-square)
+![NVDEC](https://img.shields.io/badge/NVDEC-547B0C?style=flat-square)
+![H.264](https://img.shields.io/badge/H.264-07689F?style=flat-square)
+[![MIT License](https://img.shields.io/badge/License-MIT-238636?style=flat-square)](LICENSE.txt)
+
 NvCodec uses NVIDIA NVENC and NVDEC to encode Direct3D 11 textures into H.264 packets and decode H.264 streams back into GPU frames. CUDA converts decoded NV12 frames to BGRA for display.
 
 ## Features and API

@@ -2,6 +2,14 @@
 
 [English](README.md) · **한국어**
 
+![C++20](https://img.shields.io/badge/C%2B%2B20-00599C?style=flat-square&logo=cplusplus&logoColor=white)
+![Direct3D 11](https://img.shields.io/badge/Direct3D%2011-107C41?style=flat-square)
+![CUDA 12.8](https://img.shields.io/badge/CUDA%2012.8-547B0C?style=flat-square&logo=nvidia&logoColor=white)
+![NVENC](https://img.shields.io/badge/NVENC-547B0C?style=flat-square)
+![NVDEC](https://img.shields.io/badge/NVDEC-547B0C?style=flat-square)
+![H.264](https://img.shields.io/badge/H.264-07689F?style=flat-square)
+[![MIT License](https://img.shields.io/badge/License-MIT-238636?style=flat-square)](LICENSE.txt)
+
 NvCodec은 NVIDIA NVENC와 NVDEC를 사용해 Direct3D 11 텍스처를 H.264 패킷으로 인코딩하고 H.264 스트림을 GPU 프레임으로 디코딩합니다. CUDA로 디코딩된 NV12 프레임을 표시용 BGRA로 변환합니다.
 
 ## 주요 기능과 API

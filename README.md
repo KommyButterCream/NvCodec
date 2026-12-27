@@ -1,22 +1,27 @@
 # NvCodec
 
-## 프로젝트 설명
+**English** · [한국어](README.ko.md)
 
-NVIDIA NVENC와 NVDEC를 사용하는 H.264 코덱 DLL이다. Direct3D 11 텍스처를 인코딩하고 H.264 비트스트림을 D3D11에서 사용할 수 있는 프레임으로 디코딩한다.
+NvCodec uses NVIDIA NVENC and NVDEC to encode Direct3D 11 textures into H.264 packets and decode H.264 streams back into GPU frames. CUDA converts decoded NV12 frames to BGRA for display.
 
-## 빌드 환경
+## Features and API
 
-- Windows 10 또는 11 x64 및 Windows SDK
-- Visual Studio 2026의 **C++를 사용한 데스크톱 개발** 워크로드, MSVC v143(NvCodec) 및 v145(D3D11Engine)
-- C++20 (MSVC 및 CUDA)
-- CUDA Toolkit 12.8 및 Visual Studio 통합 구성 요소 (`CUDA 12.8.props`, `CUDA 12.8.targets`)
-- NVIDIA Video Codec SDK 13.0 (별도 설치)
-- 실행 시 NVENC·NVDEC를 지원하는 NVIDIA GPU 및 드라이버
+| API | Purpose |
+|---|---|
+| [D3D11NvEncoder](NvEncode/D3D11NvEncoder.h) | Register input textures and receive encoded packets through a callback. |
+| [D3D11NvDecoder](NvDecode/D3D11NvDecoder.h) | Queue compressed packets and acquire decoded frames. |
+| [NvEncTypes](NvEncode/NvEncTypes.h) · [NvDecTypes](NvDecode/NvDecTypes.h) | Check input types, queue results and codec errors. |
 
-## NVIDIA Video Codec SDK 설치
+## Requirements
 
-1. [NVIDIA Video Codec SDK](https://developer.nvidia.com/video-codec-sdk) 또는 [이전 버전 목록](https://developer.nvidia.com/video-codec-sdk-archive)에서 13.0 버전을 받아 저장소 밖에 압축을 푼다.
-2. 아래 파일이 있는지 확인한다. `Interface`와 `Lib`를 직접 포함하는 폴더가 SDK 루트다.
+- Windows 10 or 11 x64 and the Windows SDK
+- Visual Studio 2026 with **Desktop development with C++**, C++20 and MSVC v145 for D3D11Engine, plus MSVC v143 for NvCodec
+- An NVIDIA GPU and driver supporting H.264 NVENC for encoding or NVDEC for decoding
+
+### NVIDIA SDK setup
+
+1. Install [CUDA Toolkit 12.8 Update 1](https://developer.nvidia.com/cuda-12-8-1-download-archive) with Visual Studio integration. The project uses `CUDA_PATH_V12_8` or the default `%ProgramW6432%\NVIDIA GPU Computing Toolkit\CUDA\v12.8` directory. Check that `extras\visual_studio_integration\MSBuildExtensions` contains `CUDA 12.8.props` and `CUDA 12.8.targets`.
+2. Download [Video Codec SDK 13.0](https://developer.nvidia.com/video-codec-sdk-archive) and extract it outside the repository. Locate the directory with these five files.
 
 ```text
 Video_Codec_SDK_13.0/
@@ -29,29 +34,51 @@ Video_Codec_SDK_13.0/
    └─ nvcuvid.lib
 ```
 
-3. PowerShell에서 실제 경로에 맞게 사용자 환경변수를 설정한다. 첫 줄은 현재 터미널에도 즉시 적용된다.
+3. In PowerShell, replace the example path with that directory. The first line sets the current session. The second saves the user variable.
 
 ```powershell
-$env:NV_CODEC_SDK_PATH = 'C:\RYLYNN\Workspace\Libraries\Video_Codec_SDK_13.0'
+$env:NV_CODEC_SDK_PATH = 'C:\Workspace\Libraries\Video_Codec_SDK_13.0'
 [Environment]::SetEnvironmentVariable('NV_CODEC_SDK_PATH', $env:NV_CODEC_SDK_PATH, 'User')
 ```
 
-4. 실행 중인 Visual Studio를 종료한 뒤 다시 연다. SDK 파일을 찾지 못하면 경로 끝에 `Interface`를 붙였거나 압축 해제 폴더가 한 단계 더 있는지 확인한다. CUDA Toolkit 경로는 별도의 `CUDA_PATH_V12_8`을 사용한다.
+4. Restart Visual Studio. If a header or library is missing, check that `NV_CODEC_SDK_PATH` points to the parent of both `Interface` and `Lib`.
 
-## 저장소 배치와 빌드
+## Build
 
-다음 폴더를 같은 상위 폴더에 배치한다.
+Clone the following dependencies alongside `NvCodec` under a directory named `Module`. [D3D11Engine](https://github.com/KommyButterCream/D3D11Engine)
 
 ```text
 Module/
-├─ Core/
 ├─ D3D11Engine/
 └─ NvCodec/
 ```
 
-Visual Studio 2026에서 `NvCodec.sln`을 열고 `Debug|x64` 또는 `Release|x64`로 빌드한다. 결과 DLL은 솔루션의 `x64/Debug/` 또는 `x64/Release/`에 생성된다.
+From the repository root, build [NvCodec.sln](NvCodec.sln) in **Developer PowerShell for VS 2026**.
 
-## 라이선스
+```powershell
+msbuild NvCodec.sln /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64
+```
 
-NvCodec 자체 코드는 [MIT 라이선스](LICENSE.txt)에 따라 배포된다. NVIDIA SDK는 별도로 설치하며 저장소에 추가하지 않는다.
-DLL에는 CUDA 런타임이 정적으로 연결된다. 배포 전 [외부 구성 요소 고지](THIRD_PARTY_NOTICES.md)에서 NVIDIA 재배포 조건과 H.264 특허 관련 안내를 확인한다.
+**Output** · `x64/Release/NvCodec.dll`
+
+For a debug build, replace `Release` with `Debug` in the command and output path.
+
+## Integration
+
+Link `NvCodec.lib` from the output directory and place `NvCodec.dll` next to the application executable.
+
+- **Encode** — Initialize `D3D11NvEncoder`, register the input pool and set `SetEncodedPacketCallback`. Call `StartEncodeThread` before `TryEnqueueFrame` and inspect each enqueue result.
+- **Decode** — Initialize `D3D11NvDecoder`, start the decode thread and submit packets with `TryEnqueuePacket`. Pair each successful `AcquireFrame` with `ReleaseFrame` once the consumer finishes.
+- **Shutdown** — Stop submitting work, return frames and stop the corresponding worker thread before `Destroy`.
+
+## Related project
+
+[HoloLink](https://github.com/KommyButterCream/HoloLink) · [ServerSession.cpp](https://github.com/KommyButterCream/HoloLink/blob/main/src/HoloLink.Runtime/ServerSession.cpp)
+
+See how HoloLink shares the D3D11 context gate between capture and encoding and queues input frames.
+
+## License
+
+[MIT](LICENSE.txt) · Copyright (c) 2026 RYLYNN
+
+NvCodec links the CUDA runtime statically. Review [third-party notices](THIRD_PARTY_NOTICES.md) for NVIDIA redistribution terms and H.264 patent considerations before distributing binaries.
